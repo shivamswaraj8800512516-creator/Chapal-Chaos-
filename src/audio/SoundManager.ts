@@ -51,6 +51,10 @@ class SoundManager {
   private preloadStarted: boolean = false;
   private lastPickedHitId: number = -1;
   private lastPickedMissId: number = -1;
+  private hitShuffleBag: number[] = [];
+  private missShuffleBag: number[] = [];
+  private nextHitGapMs: number = 950;
+  private nextMissGapMs: number = 1550;
 
   public onMemePlayed?: (caption: string, id: IndianMemeId) => void;
 
@@ -342,35 +346,50 @@ class SoundManager {
     return false;
   }
 
+  private drawFromShuffleBag(
+    bag: number[],
+    candidates: MemeDialogue[],
+    lastId: number
+  ): MemeDialogue | null {
+    if (candidates.length === 0) return null;
+    const validIds = new Set(candidates.map((c) => c.id));
+    // Prune any stale IDs from the bag
+    for (let i = bag.length - 1; i >= 0; i--) {
+      if (!validIds.has(bag[i])) bag.splice(i, 1);
+    }
+    if (bag.length === 0) {
+      const fresh = candidates.map((c) => c.id);
+      for (let i = fresh.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [fresh[i], fresh[j]] = [fresh[j], fresh[i]];
+      }
+      if (fresh.length > 1 && fresh[fresh.length - 1] === lastId) {
+        [fresh[0], fresh[fresh.length - 1]] = [fresh[fresh.length - 1], fresh[0]];
+      }
+      bag.push(...fresh);
+    }
+    const nextId = bag.pop()!;
+    return candidates.find((c) => c.id === nextId) || candidates[0];
+  }
+
   public playMemeDialogueById(
     id: number,
     options?: { force?: boolean; cooldownMs?: number; notifyMeme?: boolean; volume?: number }
   ): MemeDialogue | null {
     const picked = MEME_DIALOGUES.find((m) => m.id === id);
-    if (!picked) return null;
+    // Strictly disable memes without a real audio clip
+    if (!picked || picked.enabled === false || !picked.audioUrl) return null;
 
-    if (picked.audioUrl && this.voiceEnabled) {
-      const played = this.playRealAudioClip(picked.audioUrl, {
-        force: options?.force ?? true,
-        cooldownMs: options?.cooldownMs ?? 0,
-        volume: options?.volume ?? 1.08,
-        text: picked.text,
-        sting: picked.sting,
-        notifyMeme: options?.notifyMeme ?? false,
-        waitAndPlayIfLoading: true,
-      });
-      if (played) return picked;
-    }
-
-    this.speakDialogueText(picked.text, {
-      gender: picked.gender,
+    const played = this.playRealAudioClip(picked.audioUrl, {
+      force: options?.force ?? true,
+      cooldownMs: options?.cooldownMs ?? 0,
+      volume: options?.volume ?? 1.08,
+      text: picked.text,
       sting: picked.sting,
-      force: options?.force ?? false,
-      cooldownMs: options?.cooldownMs ?? 1200,
-      volume: options?.volume,
       notifyMeme: options?.notifyMeme ?? false,
+      waitAndPlayIfLoading: true,
     });
-    return picked;
+    return played ? picked : null;
   }
 
   public speakDialogueText(
@@ -385,143 +404,88 @@ class SoundManager {
       notifyMeme?: boolean;
     }
   ) {
-    if (this.isMuted) return;
+    if (this.isMuted || !this.voiceEnabled || !options?.audioUrl) return;
 
     const now = performance.now();
-    const cooldown = options?.cooldownMs ?? 1350;
+    const cooldown = options?.cooldownMs ?? 1200;
     const force = options?.force ?? false;
     if (!force && (now - this.lastSpeechTime < cooldown || now < this.activeMemeVoiceEndsAt)) {
       return;
     }
 
-    if (options?.audioUrl && this.voiceEnabled) {
-      const played = this.playRealAudioClip(options.audioUrl, {
-        force,
-        cooldownMs: cooldown,
-        volume: options?.volume ?? 1.08,
-        text,
-        sting: options?.sting,
-        notifyMeme: options?.notifyMeme ?? false,
-        waitAndPlayIfLoading: force,
-      });
-      if (played) return;
-    }
-
-    const gender = options?.gender ?? 'male';
-
-    // Always play a crisp vocal/meme audio cue so every dialogue sounds alive even mid-chaos
-    if (options?.sting && this.memeEnabled) {
-      this.playMemeSound(options.sting, {
-        force,
-        cooldownMs: force ? 0 : 1200,
-        notify: options?.notifyMeme ?? false,
-      });
-    } else if (this.canPlay('vocalPop', 220)) {
-      this.playVocalFormant(gender);
-    }
-
-    if (!this.voiceEnabled) return;
-
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      try {
-        this.bindVoices();
-        const voices =
-          this.cachedVoices.length > 0
-            ? this.cachedVoices
-            : window.speechSynthesis.getVoices();
-
-        if (force) {
-          this.stopActiveRealMemeVoice();
-          window.speechSynthesis.cancel();
-        } else if (window.speechSynthesis.speaking) {
-          return;
-        }
-
-        this.lastSpeechTime = now;
-        const utter = new SpeechSynthesisUtterance(text);
-        const picked = this.pickBestVoice(gender, voices);
-        if (picked) {
-          utter.voice = picked;
-          utter.lang = picked.lang || 'hi-IN';
-        } else {
-          utter.lang = 'hi-IN';
-        }
-
-        if (gender === 'female') {
-          utter.pitch = 1.32 + Math.random() * 0.14;
-          utter.rate = 1.12;
-        } else if (gender === 'system') {
-          utter.pitch = 0.92;
-          utter.rate = 1.08;
-        } else {
-          utter.pitch = 0.8 + Math.random() * 0.16;
-          utter.rate = 1.05;
-        }
-        utter.volume = Math.max(0.15, Math.min(1, options?.volume ?? 0.96));
-        window.speechSynthesis.speak(utter);
-      } catch {}
-    }
+    this.playRealAudioClip(options.audioUrl, {
+      force,
+      cooldownMs: cooldown,
+      volume: options?.volume ?? 1.08,
+      text,
+      sting: options?.sting,
+      notifyMeme: options?.notifyMeme ?? false,
+      waitAndPlayIfLoading: force,
+    });
   }
 
-  public playHitMemeDialogue(npcGender?: 'male' | 'female', force: boolean = false): MemeDialogue {
-    const hitPool = MEME_DIALOGUES.filter((m) => m.role === 'hit' || m.role === 'both');
-    const realHitPool = hitPool.filter((m) => Boolean(m.audioUrl));
-    const genderReal =
-      npcGender === 'female' ? realHitPool.filter((m) => m.gender === 'female') : realHitPool;
-    const genderAll =
-      npcGender === 'female' ? hitPool.filter((m) => m.gender === 'female') : hitPool;
+  public playHitMemeDialogue(npcGender?: 'male' | 'female', force: boolean = false): MemeDialogue | null {
+    const enabledHitPool = MEME_DIALOGUES.filter(
+      (m) => m.enabled !== false && Boolean(m.audioUrl) && (m.role === 'hit' || m.role === 'both')
+    );
+    if (enabledHitPool.length === 0) return null;
 
-    // Prioritize real uploaded MP3 meme clips (~80% of hits) and avoid immediate repeats
-    const useReal = realHitPool.length > 0 && Math.random() < 0.82;
-    let list = useReal
-      ? genderReal.length > 0
-        ? genderReal
-        : realHitPool
-      : genderAll.length > 0
-      ? genderAll
-      : hitPool;
+    // Unexpected trigger ratio: ~72% chance on normal hit + randomized cooldown gap (850-1850ms)
+    if (!force) {
+      if (!this.canPlay('hitMeme', this.nextHitGapMs)) return null;
+      if (Math.random() > 0.74) return null;
+      this.nextHitGapMs = 850 + Math.floor(Math.random() * 1000);
+    }
 
-    const noRepeat = list.filter((m) => m.id !== this.lastPickedHitId);
-    if (noRepeat.length > 0) list = noRepeat;
+    // Prefer female real clip occasionally when hitting female NPC, else draw unexpected shuffle bag
+    const femalePool =
+      npcGender === 'female' ? enabledHitPool.filter((m) => m.gender === 'female') : [];
+    const useFemale = femalePool.length > 0 && Math.random() < 0.45;
+    const picked = useFemale
+      ? femalePool[Math.floor(Math.random() * femalePool.length)]
+      : this.drawFromShuffleBag(this.hitShuffleBag, enabledHitPool, this.lastPickedHitId);
+    if (!picked || !picked.audioUrl) return null;
 
-    const picked = list[Math.floor(Math.random() * list.length)];
     this.lastPickedHitId = picked.id;
-
-    this.speakDialogueText(picked.text, {
-      gender: npcGender || (picked.gender === 'system' ? 'male' : picked.gender),
-      sting: picked.sting,
-      audioUrl: picked.audioUrl,
+    const played = this.playRealAudioClip(picked.audioUrl, {
       force,
-      cooldownMs: 1200,
+      cooldownMs: force ? 0 : 750,
+      text: picked.text,
+      sting: picked.sting,
       notifyMeme: false,
+      waitAndPlayIfLoading: force,
     });
-    return picked;
+    return played ? picked : null;
   }
 
   public playMissSystemDialogue(): MemeDialogue | null {
-    const missPool = MEME_DIALOGUES.filter((m) => m.role === 'miss' || m.role === 'both');
-    const realMissPool = missPool.filter((m) => Boolean(m.audioUrl));
+    const enabledMissPool = MEME_DIALOGUES.filter(
+      (m) => m.enabled !== false && Boolean(m.audioUrl) && (m.role === 'miss' || m.role === 'both')
+    );
+    if (enabledMissPool.length === 0) return null;
 
-    if (!this.canPlay('missSystem', 1750)) {
+    // Unexpected miss ratio: ~68% chance with randomized cooldown (1350-2600ms)
+    if (!this.canPlay('missSystem', this.nextMissGapMs)) {
+      return null;
+    }
+    this.nextMissGapMs = 1350 + Math.floor(Math.random() * 1250);
+    if (Math.random() > 0.7) {
+      this.playMissTone();
       return null;
     }
 
-    const useReal = realMissPool.length > 0 && Math.random() < 0.82;
-    let list = useReal ? realMissPool : missPool;
-    const noRepeat = list.filter((m) => m.id !== this.lastPickedMissId);
-    if (noRepeat.length > 0) list = noRepeat;
-
-    const picked = list[Math.floor(Math.random() * list.length)];
+    const picked = this.drawFromShuffleBag(this.missShuffleBag, enabledMissPool, this.lastPickedMissId);
+    if (!picked || !picked.audioUrl) return null;
     this.lastPickedMissId = picked.id;
 
     this.playMissTone();
-    this.speakDialogueText(picked.text, {
-      gender: 'system',
-      sting: picked.sting,
-      audioUrl: picked.audioUrl,
+    this.playRealAudioClip(picked.audioUrl, {
       force: true,
       cooldownMs: 0,
+      text: picked.text,
+      sting: picked.sting,
       notifyMeme: false,
+      waitAndPlayIfLoading: true,
     });
     return picked;
   }

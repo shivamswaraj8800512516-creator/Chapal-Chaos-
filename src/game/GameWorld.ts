@@ -45,8 +45,6 @@ import {
 import {
   CameraMode,
   ChappalProjectile,
-  DESI_DIALOGUES,
-  DesiDialogue,
   FloatingText,
   GameMode,
   GameStats,
@@ -55,6 +53,7 @@ import {
   Landmark,
   LevelConfig,
   LPGCylinderEntity,
+  MEME_DIALOGUES,
   NPCEntity,
   PowerUpEntity,
   PowerUpType,
@@ -73,12 +72,6 @@ const _dummy = new THREE.Object3D();
 const _colorTmp = new THREE.Color();
 
 export const MAP_BOUND = 125;
-
-const DIALOGUES_ESCAPED = [
-  'Baap re udd gaya!',
-  'Chhu mantar ho gaya!',
-  'Agli baar dekh lenge!',
-];
 
 const KURTA_COLORS = [
   0xbe185d, 0xdc2626, 0x7c3aed, 0x059669, 0xe11d48, 0xd97706, 0x2563eb,
@@ -824,13 +817,11 @@ export class GameWorld {
     });
 
     const weapons: Array<'chappal' | 'laathi' | 'jhaadu'> = ['chappal', 'laathi', 'jhaadu'];
-    const modePool = this.getDialoguePoolForMode();
 
     for (let i = 0; i < humanCount; i++) {
       const pos = spots[i];
       const isVip = i < 4;
-      const dlg = modePool[i % modePool.length];
-      const gender: 'male' | 'female' = dlg.gender;
+      const gender: 'male' | 'female' = i % 3 === 0 ? 'female' : 'male';
       const isFemale = gender === 'female';
       const kurtaHex = isVip ? 0xf59e0b : KURTA_COLORS[i % KURTA_COLORS.length];
       const skinHex = SKIN_COLORS[i % SKIN_COLORS.length];
@@ -860,9 +851,8 @@ export class GameWorld {
         speed: isVip ? 2.8 : 2.0 + Math.random() * 1.1,
         isAngry: false,
         angryTimer: 0,
-        dialogue: dlg.text,
-        dialogueId: dlg.id,
-        dialogueTimer: Math.random() * 8 + 3,
+        dialogue: '',
+        dialogueTimer: 0,
         walkCycle: Math.random() * Math.PI * 2,
         isHit: false,
         hitTimer: 0,
@@ -935,8 +925,8 @@ export class GameWorld {
         speed: def.type === 'auto' ? 7.5 : def.type === 'tommy' ? 4.8 : def.type === 'bakra' ? 3.2 : 1.5,
         isAngry: false,
         angryTimer: 0,
-        dialogue: def.type === 'bakra' ? 'Meeeeh!' : def.type === 'auto' ? 'Horn OK Please!' : '',
-        dialogueTimer: 5,
+        dialogue: '',
+        dialogueTimer: 0,
         walkCycle: Math.random() * Math.PI * 2,
         isHit: false,
         hitTimer: 0,
@@ -975,23 +965,6 @@ export class GameWorld {
       });
       this.samosaMeshes.set(id, mesh);
     });
-  }
-
-  private getDialoguePoolForMode(): DesiDialogue[] {
-    if (this.mode === 'village' || this.mode === 'rainy') {
-      return DESI_DIALOGUES.filter((d) => d.category === 'village'); // #10-#18 Bhojpuri
-    }
-    if (this.mode === 'mela') {
-      return DESI_DIALOGUES.filter((d) => d.category === 'mela'); // #19-#25 Mela Mix
-    }
-    return DESI_DIALOGUES.filter((d) => d.category === 'city'); // #1-#9 City Hindi
-  }
-
-  private pickDialogueForNpc(gender?: 'male' | 'female'): DesiDialogue {
-    const pool = this.getDialoguePoolForMode();
-    const filtered = gender ? pool.filter((d) => d.gender === gender) : pool;
-    const list = filtered.length > 0 ? filtered : pool;
-    return list[Math.floor(Math.random() * list.length)];
   }
 
   private spawnPowerUps() {
@@ -1310,14 +1283,19 @@ export class GameWorld {
     this.shakeIntensity = 0.65;
 
     let alerted = 0;
+    const enabledHitMemes = MEME_DIALOGUES.filter(
+      (m) => m.enabled !== false && Boolean(m.audioUrl) && (m.role === 'hit' || m.role === 'both')
+    );
     this.npcs.forEach((npc) => {
       if (Math.hypot(npc.x - this.playerPos.x, npc.z - this.playerPos.z) < 88 || npc.isAngry) {
         npc.isAngry = true;
         npc.angryTimer = 18;
-        const dlg = this.pickDialogueForNpc(npc.gender);
-        npc.dialogue = dlg.text;
-        npc.dialogueId = dlg.id;
-        npc.dialogueTimer = 2.5 + Math.random() * 2;
+        if (alerted < 2 && enabledHitMemes.length > 0) {
+          const m = enabledHitMemes[Math.floor(Math.random() * enabledHitMemes.length)];
+          npc.dialogue = m.text;
+          npc.dialogueId = m.id;
+          npc.dialogueTimer = 2.4;
+        }
         alerted++;
       }
     });
@@ -1327,9 +1305,10 @@ export class GameWorld {
     soundManager.playDhol(true);
     soundManager.playCrowdCommotion();
     soundManager.playMemeSound(isDark ? 'dhoom' : 'uthaLe', { force: true });
-    soundManager.playMemeDialogueById(Math.random() > 0.5 ? 1 : 3, {
+    const beatPool = [1, 3, 45, 46, 61, 74];
+    soundManager.playMemeDialogueById(beatPool[Math.floor(Math.random() * beatPool.length)], {
       force: false,
-      cooldownMs: 1200,
+      cooldownMs: 1100,
     });
 
     this.onToast?.(
@@ -1354,7 +1333,8 @@ export class GameWorld {
       this.stats.score += 350;
       this.shakeIntensity = 0.55;
       soundManager.playEscape();
-      soundManager.playMemeDialogueById(Math.random() > 0.5 ? 56 : 71, { force: true });
+      const escapePool = [56, 71, 9];
+      soundManager.playMemeDialogueById(escapePool[Math.floor(Math.random() * escapePool.length)], { force: true });
 
       this.playerVel.y = 24;
       this.playerPos.y += 3.0;
@@ -1366,8 +1346,8 @@ export class GameWorld {
         if (d < 20) {
           npc.vx = (dx / (d + 0.1)) * 18;
           npc.vz = (dz / (d + 0.1)) * 18;
-          npc.dialogue = DIALOGUES_ESCAPED[Math.floor(Math.random() * DIALOGUES_ESCAPED.length)];
-          npc.dialogueTimer = 3.5;
+          npc.dialogue = '';
+          npc.dialogueTimer = 0;
         }
       });
 
@@ -1527,6 +1507,7 @@ export class GameWorld {
         this.onEventBanner?.('🌪️ DESI AANDHI! GAON STAMPEDE!');
         this.activeEventTimer = 7;
         this.onToast?.('🌪️ DESI AANDHI! Hawa ke jhokon se sambhal ke udo!', true);
+        soundManager.playMemeDialogueById(Math.random() > 0.5 ? 36 : 76, { force: false, cooldownMs: 900 });
       } else {
         this.onEventBanner?.('🪁 PATANG AMBUSH! CHOWK ME GIRO!');
         this.activeEventTimer = 6;
@@ -1541,6 +1522,7 @@ export class GameWorld {
       this.activeEventTimer = 8;
       this.onToast?.('🌪️ DESI AANDHI! Bheed pagal ho ke bhaag rahi hai!', true);
       soundManager.playCrowdCommotion();
+      soundManager.playMemeDialogueById(Math.random() > 0.5 ? 62 : 36, { force: false, cooldownMs: 900 });
       this.npcs.forEach((n, i) => {
         if (i % 4 === 0) { n.isAngry = true; n.angryTimer = 14; }
       });
@@ -1553,6 +1535,7 @@ export class GameWorld {
         this.onEventBanner?.('⛈️ BIJLI KADKI + KICHAD FLOOD!');
         this.activeEventTimer = 8;
         this.onToast?.('🌧️ MUD FLOOD! Road pe fisalne lage ho!', true);
+        soundManager.playMemeDialogueById(38, { force: false, cooldownMs: 900 });
       } else {
         this.isZeroGravity = true;
         this.zeroGravityTimer = 10;
@@ -1560,6 +1543,7 @@ export class GameWorld {
         this.onEventBanner?.('🚀 ZERO GRAVITY! HAWA ME TAIRNE LAGE!');
         this.activeEventTimer = 9;
         this.onToast?.('🪐 ZERO GRAVITY (10s)! Unche ud ke chappal barsao!', false);
+        soundManager.playMemeDialogueById(Math.random() > 0.5 ? 38 : 67, { force: false, cooldownMs: 900 });
       }
     } else if (this.currentLevel === 4) {
       this.blackoutTimer = 0.01;
@@ -1571,6 +1555,7 @@ export class GameWorld {
       });
       if (this.mode !== 'night' && this.mode !== 'mela') {
         soundManager.playBlackoutSound();
+        soundManager.playMemeDialogueById(Math.random() > 0.5 ? 75 : 37, { force: false, cooldownMs: 900 });
         this.onToast?.('⚡ BIJLI GUL + MEGA MOB RUSH! Sab bhadak gaye!', true);
       }
     } else {
@@ -1579,6 +1564,7 @@ export class GameWorld {
       this.onEventBanner?.('🛢️ CYLINDER BARSAAT FINALE!!');
       this.activeEventTimer = 9;
       this.onToast?.('🛢️ CYLINDER BARSAAT! Red LPG cylinders har taraf gir rahe hain!', true);
+      soundManager.playMemeDialogueById(Math.random() > 0.5 ? 17 : 73, { force: false, cooldownMs: 900 });
       this.spawnCylinderBarsaat();
       this.spawnFireworkBurst();
       this.npcs.forEach((n, i) => {
@@ -1687,8 +1673,13 @@ export class GameWorld {
       }
 
       if (this.mobShoutTimer <= 0) {
-        this.mobShoutTimer = 2.2 + Math.random() * 1.4;
+        this.mobShoutTimer = 2.1 + Math.random() * 1.4;
         soundManager.playMemeSound(Math.random() > 0.5 ? 'moye' : 'uthaLe', { cooldownMs: 1800 });
+        const shoutPool = [74, 37, 61, 45];
+        soundManager.playMemeDialogueById(shoutPool[Math.floor(Math.random() * shoutPool.length)], {
+          force: false,
+          cooldownMs: 1800,
+        });
       }
 
       this.playerGroup.position.set(
@@ -1813,7 +1804,8 @@ export class GameWorld {
     this.shakeIntensity = 0.4;
     soundManager.playSurpriseCrash();
     soundManager.playMemeSound('moye', { force: true });
-    soundManager.playMemeDialogueById(5, { force: true });
+    const crashPool = [5, 61, 37];
+    soundManager.playMemeDialogueById(crashPool[Math.floor(Math.random() * crashPool.length)], { force: true });
     this.onToast?.(customMsg || '🚨 SURPRISE CRASH! Mere to L lag gaye!', true);
     this.addFloatingText('💀 MERE TO L LAG GAYE!', this.playerPos.x, this.playerPos.y + 1.5, this.playerPos.z, '#ff0055');
   }
@@ -1847,13 +1839,13 @@ export class GameWorld {
     soundManager.playPowerUp();
     if (pu.type === 'mega' || pu.type === 'storm') {
       soundManager.playMemeSound('systummm', { cooldownMs: 1200 });
-      soundManager.playMemeDialogueById(73, { force: false, cooldownMs: 1200 });
+      soundManager.playMemeDialogueById(Math.random() > 0.45 ? 73 : 17, { force: false, cooldownMs: 1200 });
     } else if (pu.type === 'heal' || pu.type === 'shield') {
       soundManager.playMemeSound('mauj', { cooldownMs: 1400 });
-      soundManager.playMemeDialogueById(71, { force: false, cooldownMs: 1200 });
+      soundManager.playMemeDialogueById(Math.random() > 0.5 ? 71 : 9, { force: false, cooldownMs: 1200 });
     } else {
       soundManager.playMemeSound('mauj', { cooldownMs: 1400 });
-      soundManager.playMemeDialogueById(67, { force: false, cooldownMs: 1200 });
+      soundManager.playMemeDialogueById(Math.random() > 0.5 ? 67 : 17, { force: false, cooldownMs: 1200 });
     }
     this.spawnSparks(pu.x, pu.y, pu.z, pu.color, 18);
     this.addFloatingText(`${pu.icon} ${pu.label}`, pu.x, pu.y + 1.5, pu.z, pu.color);
@@ -1930,12 +1922,9 @@ export class GameWorld {
 
       if (npc.dialogueTimer > 0) {
         npc.dialogueTimer -= dt;
-      } else {
-        npc.dialogueTimer = npc.isAngry ? 3.5 + Math.random() * 2.5 : 7 + Math.random() * 6;
-        if (npc.type === 'aunty' || npc.type === 'uncle') {
-          const dlg = this.pickDialogueForNpc(npc.gender);
-          npc.dialogue = dlg.text;
-          npc.dialogueId = dlg.id;
+        if (npc.dialogueTimer <= 0) {
+          npc.dialogue = '';
+          npc.dialogueTimer = 0;
         }
       }
 
@@ -2130,18 +2119,13 @@ export class GameWorld {
     npc.isAngry = true;
     npc.angryTimer = 14.0;
 
-    // 80% chance Indian Funny Meme dialogue (65 memes), 20% regional Desi Hindi/Bhojpuri dialogue — both spoken!
-    if (Math.random() < 0.8 || npc.isVip) {
-      const memeDlg = soundManager.playHitMemeDialogue(npc.gender, Boolean(npc.isVip));
+    // Strictly play enabled real-audio Indian memes (unexpected shuffle-bag timing)
+    const memeDlg = soundManager.playHitMemeDialogue(npc.gender, Boolean(npc.isVip));
+    if (memeDlg) {
       npc.dialogue = memeDlg.text;
       npc.dialogueId = memeDlg.id;
-    } else {
-      const dlg = this.pickDialogueForNpc(npc.gender);
-      npc.dialogue = dlg.text;
-      npc.dialogueId = dlg.id;
-      soundManager.speakDialogueText(dlg.text, { gender: npc.gender || 'male', cooldownMs: 1300 });
+      npc.dialogueTimer = 2.4;
     }
-    npc.dialogueTimer = 4.2;
 
     this.stats.hits++;
     this.stats.levelHits++;
@@ -2167,10 +2151,8 @@ export class GameWorld {
       this.onToast?.(`🐐 BAKRA UCHAL GAYA! +${earned}`, false);
     } else if (npc.isVip) {
       this.spawnSparks(npc.x, npc.y + 1.8, npc.z, '#fde047', 20);
-      this.onToast?.(`👑 VIP HIT! ${npc.dialogue} (+${earned})`, false);
+      this.onToast?.(`👑 VIP HIT! ${memeDlg ? memeDlg.text : ''} (+${earned})`, false);
       soundManager.playMemeSound('mauj', { force: true });
-    } else {
-      this.onToast?.(`💥 ${npc.name}: "${npc.dialogue}" +${earned}`, false);
     }
 
     this.addFloatingText(
@@ -2193,7 +2175,8 @@ export class GameWorld {
       soundManager.playEscape();
       soundManager.playFireworkPop();
       soundManager.playMemeSound('systummm', { force: true });
-      soundManager.playMemeDialogueById(Math.random() > 0.5 ? 68 : 72, { force: true });
+      const clearPool = [68, 72, 9];
+      soundManager.playMemeDialogueById(clearPool[Math.floor(Math.random() * clearPool.length)], { force: true });
       this.spawnFireworkBurst();
       this.onLevelClear?.(this.levelConfig, { ...this.stats });
     }
@@ -2294,7 +2277,11 @@ export class GameWorld {
           this.blackoutSparkTimer = 0;
           this.shakeIntensity = 0.4;
           soundManager.playBlackoutSound();
-          soundManager.playMemeDialogueById(41, { force: false, cooldownMs: 1000 });
+          const blackoutPool = [41, 75, 38];
+          soundManager.playMemeDialogueById(blackoutPool[Math.floor(Math.random() * blackoutPool.length)], {
+            force: false,
+            cooldownMs: 1000,
+          });
           if (this.dirLight) this.dirLight.intensity = 0.06;
           if (this.hemiLight) this.hemiLight.intensity = 0.08;
           this.setStreetLampsLit(false);
@@ -2351,13 +2338,13 @@ export class GameWorld {
     } else {
       this.playerGroup.getWorldDirection(_forward);
       _forward.negate();
-      const backDist = this.isBeaten ? 9.5 : 13.5;
-      const height = this.isBeaten ? 5.2 : 8.2;
+      const backDist = this.isBeaten ? 10.5 : 14.5;
+      const height = this.isBeaten ? 6.0 : 9.2;
       _vecA.copy(this.playerPos).addScaledVector(_forward, -backDist);
       _vecA.y += height;
       this.camera.position.lerp(_vecA, 6.5 * dt);
-      _vecB.copy(this.playerPos).addScaledVector(_forward, 3.5);
-      _vecB.y += 0.5;
+      _vecB.copy(this.playerPos).addScaledVector(_forward, 5.5);
+      _vecB.y += 0.4;
       this.camera.lookAt(_vecB);
     }
 
@@ -2538,7 +2525,8 @@ export class GameWorld {
     this.stats.crashes++;
     soundManager.stopAmbience();
     soundManager.playMemeSound('paisa', { force: true });
-    soundManager.playMemeDialogueById(Math.random() > 0.5 ? 5 : 12, { force: true });
+    const overPool = [5, 12, 37];
+    soundManager.playMemeDialogueById(overPool[Math.floor(Math.random() * overPool.length)], { force: true });
     this.onGameOver?.({ ...this.stats });
   }
 
