@@ -1366,20 +1366,33 @@ export function createGoldenSamosa(): THREE.Group {
   const goldMat = new THREE.MeshStandardMaterial({
     color: 0xfacc15,
     emissive: 0xf59e0b,
-    emissiveIntensity: 0.95,
+    emissiveIntensity: 1.05,
     metalness: 0.72,
     roughness: 0.18,
   });
-  const samosa = new THREE.Mesh(new THREE.ConeGeometry(0.95, 1.45, 3), goldMat);
+  const samosa = new THREE.Mesh(new THREE.ConeGeometry(1.15, 1.75, 3), goldMat);
   samosa.rotation.z = Math.PI * 0.15;
   group.add(samosa);
 
   const ring = new THREE.Mesh(
-    new THREE.TorusGeometry(1.15, 0.08, 6, 18),
+    new THREE.TorusGeometry(1.4, 0.1, 6, 20),
     new THREE.MeshBasicMaterial({ color: 0xfef08a })
   );
   ring.rotation.x = Math.PI / 2;
   group.add(ring);
+
+  // Soft vertical golden light beam so health Samosas stand out clearly across the map
+  const beam = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.16, 0.48, 7.5, 10, 1, true),
+    new THREE.MeshBasicMaterial({
+      color: 0xfde047,
+      transparent: true,
+      opacity: 0.28,
+      side: THREE.DoubleSide,
+    })
+  );
+  beam.position.y = -2.0;
+  group.add(beam);
 
   return group;
 }
@@ -1916,6 +1929,78 @@ export function createFloatingBalloon(colorHex: number): THREE.Group {
   group.add(str);
   return group;
 }
+
+// -------------------------------------------------------------
+// 33. Fluffy 3D Sky Cloud (Badal Hazard)
+// -------------------------------------------------------------
+export function createSkyCloud(isStormy: boolean = false): THREE.Group {
+  const group = new THREE.Group();
+  const cloudMat = new THREE.MeshStandardMaterial({
+    color: isStormy ? 0x64748b : 0xf8fafc,
+    roughness: 0.9,
+    metalness: 0.02,
+  });
+
+  const puffs = [
+    { x: 0, y: 0.35, z: 0, r: 1.35 },
+    { x: -1.15, y: 0.05, z: 0.15, r: 1.05 },
+    { x: 1.2, y: 0.08, z: -0.1, r: 1.08 },
+    { x: -0.4, y: 0.2, z: 0.85, r: 0.9 },
+    { x: 0.45, y: 0.2, z: -0.82, r: 0.88 },
+  ];
+  puffs.forEach((p) => {
+    const m = new THREE.Mesh(new THREE.SphereGeometry(p.r, 10, 10), cloudMat);
+    m.position.set(p.x, p.y, p.z);
+    m.scale.y = 0.72;
+    group.add(m);
+  });
+
+  return group;
+}
+
+// -------------------------------------------------------------
+// 34. Animated 3D Flying Bird (Pakshi Hazard)
+// -------------------------------------------------------------
+export function createFlyingBird(): THREE.Group {
+  const group = new THREE.Group();
+  const bodyColor = Math.random() > 0.5 ? 0x1e293b : 0x7c2d12;
+  const bodyMat = new THREE.MeshStandardMaterial({ color: bodyColor, roughness: 0.65 });
+  const wingMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.6 });
+  const beakMat = new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.4 });
+
+  const body = new THREE.Mesh(new THREE.SphereGeometry(0.38, 8, 8), bodyMat);
+  body.scale.set(0.95, 0.75, 1.55);
+  group.add(body);
+
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.24, 8, 8), bodyMat);
+  head.position.set(0, 0.18, 0.56);
+  group.add(head);
+
+  const beak = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.28, 6), beakMat);
+  beak.rotation.x = Math.PI / 2;
+  beak.position.set(0, 0.15, 0.82);
+  group.add(beak);
+
+  const wingGeo = new THREE.BoxGeometry(1.15, 0.08, 0.42);
+  const wingLPivot = new THREE.Group();
+  wingLPivot.name = 'wingL';
+  wingLPivot.position.set(-0.22, 0.1, 0.05);
+  const wingLMesh = new THREE.Mesh(wingGeo, wingMat);
+  wingLMesh.position.x = -0.58;
+  wingLPivot.add(wingLMesh);
+  group.add(wingLPivot);
+
+  const wingRPivot = new THREE.Group();
+  wingRPivot.name = 'wingR';
+  wingRPivot.position.set(0.22, 0.1, 0.05);
+  const wingRMesh = new THREE.Mesh(wingGeo, wingMat);
+  wingRMesh.position.x = 0.58;
+  wingRPivot.add(wingRMesh);
+  group.add(wingRPivot);
+
+  return group;
+}
+
 
 
 

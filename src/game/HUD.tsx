@@ -58,6 +58,7 @@ export const HUD: React.FC<HUDProps> = ({
   const [mudOpacity, setMudOpacity] = useState(0);
   const [isBlackout, setIsBlackout] = useState(false);
   const [isDustStorm, setIsDustStorm] = useState(false);
+  const [outsideBlueZone, setOutsideBlueZone] = useState(false);
 
   // 3D world projected bubbles & popups
   const [bubbles, setBubbles] = useState<Array<{ id: string; text: string; x: number; y: number; isAngry: boolean }>>([]);
@@ -110,6 +111,7 @@ export const HUD: React.FC<HUDProps> = ({
     };
     gameWorld.onBlackout = (blackout) => setIsBlackout(blackout);
     gameWorld.onDustStorm = (active) => setIsDustStorm(active);
+    gameWorld.onBlueZoneChange = (outside) => setOutsideBlueZone(outside);
 
     return () => {
       soundManager.onMemePlayed = undefined;
@@ -138,6 +140,7 @@ export const HUD: React.FC<HUDProps> = ({
       setActivePowerLabel(gameWorld.activePowerLabel);
       setActivePowerTime(Math.ceil(gameWorld.activePowerTime));
       setIsZeroGravity(gameWorld.isZeroGravity);
+      setOutsideBlueZone(gameWorld.outsideBlueZone);
 
       // Minimap
       if (miniCanvas && miniCtx) {
@@ -178,10 +181,15 @@ export const HUD: React.FC<HUDProps> = ({
 
         gameWorld.goldenSamosas.forEach((sam) => {
           if (!sam.active) return;
+          const sx = mCenter + sam.x * mScale;
+          const sy = mCenter + sam.z * mScale;
           miniCtx.fillStyle = '#facc15';
+          miniCtx.strokeStyle = '#ffffff';
+          miniCtx.lineWidth = 1;
           miniCtx.beginPath();
-          miniCtx.arc(mCenter + sam.x * mScale, mCenter + sam.z * mScale, 2.5, 0, Math.PI * 2);
+          miniCtx.arc(sx, sy, 3.2, 0, Math.PI * 2);
           miniCtx.fill();
+          miniCtx.stroke();
         });
 
         gameWorld.npcs.forEach((npc) => {
@@ -216,6 +224,33 @@ export const HUD: React.FC<HUDProps> = ({
         miniCtx.beginPath();
         miniCtx.moveTo(0, 0);
         miniCtx.lineTo(0, -8.5);
+        miniCtx.stroke();
+        miniCtx.restore();
+
+        // PUBG Blue Zone outer mask & White Safe Zone circle
+        const bzX = mCenter + gameWorld.blueCenterX * mScale;
+        const bzY = mCenter + gameWorld.blueCenterZ * mScale;
+        const bzR = Math.max(4, gameWorld.blueRadius * mScale);
+        miniCtx.save();
+        miniCtx.fillStyle = 'rgba(14, 165, 233, 0.34)';
+        miniCtx.beginPath();
+        miniCtx.rect(0, 0, mw, mh);
+        miniCtx.arc(bzX, bzY, bzR, 0, Math.PI * 2, true);
+        miniCtx.fill();
+        miniCtx.strokeStyle = '#38bdf8';
+        miniCtx.lineWidth = 1.6;
+        miniCtx.beginPath();
+        miniCtx.arc(bzX, bzY, bzR, 0, Math.PI * 2);
+        miniCtx.stroke();
+
+        const szX = mCenter + gameWorld.safeCenterX * mScale;
+        const szY = mCenter + gameWorld.safeCenterZ * mScale;
+        const szR = Math.max(3, gameWorld.safeRadius * mScale);
+        miniCtx.setLineDash([3, 2]);
+        miniCtx.strokeStyle = '#ffffff';
+        miniCtx.lineWidth = 1.3;
+        miniCtx.beginPath();
+        miniCtx.arc(szX, szY, szR, 0, Math.PI * 2);
         miniCtx.stroke();
         miniCtx.restore();
       }
@@ -308,15 +343,28 @@ export const HUD: React.FC<HUDProps> = ({
       const dx = e.clientX - startX;
       const dy = e.clientY - startY;
       const dist = Math.hypot(dx, dy);
-      const maxDist = Math.max(36, rect.width * 0.36);
+      const maxDist = Math.max(40, rect.width * 0.36);
       const angle = Math.atan2(dy, dx);
       const clampedDist = Math.min(dist, maxDist);
+      const rawNorm = clampedDist / maxDist;
 
+      // Deadzone (0.18) + nonlinear response curve for rock-solid small movements
+      const deadzone = 0.18;
+      if (rawNorm <= deadzone) {
+        knob.style.transform = `translate(${Math.cos(angle) * clampedDist * 0.35}px, ${Math.sin(angle) * clampedDist * 0.35}px)`;
+        gameWorld.touchMove = { x: 0, y: 0 };
+        return;
+      }
+
+      const scaled = Math.pow((rawNorm - deadzone) / (1 - deadzone), 1.65);
       const kx = Math.cos(angle) * clampedDist;
       const ky = Math.sin(angle) * clampedDist;
 
       knob.style.transform = `translate(${kx}px, ${ky}px)`;
-      gameWorld.touchMove = { x: kx / maxDist, y: ky / maxDist };
+      gameWorld.touchMove = {
+        x: Math.cos(angle) * scaled,
+        y: Math.sin(angle) * scaled,
+      };
     };
 
     const onPointerUp = (e: PointerEvent) => {
@@ -421,6 +469,12 @@ export const HUD: React.FC<HUDProps> = ({
         style={{ opacity: isBlackout ? 0.94 : 0 }}
         className="fixed inset-0 pointer-events-none z-20 bg-[radial-gradient(circle_at_50%_48%,transparent_10%,rgba(4,6,18,0.92)_38%,rgba(0,0,0,0.98)_100%)] transition-opacity duration-300"
       />
+      <div
+        style={{ opacity: outsideBlueZone ? 0.85 : 0 }}
+        className={`fixed inset-0 pointer-events-none z-20 bg-[radial-gradient(circle_at_50%_50%,transparent_52%,rgba(14,165,233,0.42)_82%,rgba(2,132,199,0.78)_100%)] transition-opacity duration-300 ${
+          outsideBlueZone ? 'animate-pulse' : ''
+        }`}
+      />
 
       {/* Responsive Ultra-Clean Non-Blocking HUD Layer */}
       <div className="fixed inset-0 pointer-events-none z-30 flex flex-col justify-between p-2 sm:p-3 gap-1.5">
@@ -511,6 +565,36 @@ export const HUD: React.FC<HUDProps> = ({
 
               <span className="hidden sm:inline-block px-2 py-0.5 bg-[#0e0a1a]/75 text-[#ffd166] border border-white/40 rounded-lg font-bold text-[10px] truncate max-w-[140px]">
                 📍 {zone}
+              </span>
+
+              <span
+                className={`px-2 py-0.5 rounded-lg border font-extrabold text-[9.5px] tabular-nums ${
+                  stats.outsideBlueZone
+                    ? 'bg-sky-600 text-white border-white animate-pulse'
+                    : stats.blueZoneShrinking
+                    ? 'bg-sky-900/90 text-sky-200 border-sky-400'
+                    : 'bg-[#0e0a1a]/75 text-sky-300 border-sky-400/60'
+                }`}
+                title="PUBG Blue Zone Phase & Timer"
+              >
+                {stats.outsideBlueZone
+                  ? `⚡ ZONE BAHAR!`
+                  : stats.blueZoneShrinking
+                  ? `🔵 SHRINK Z${stats.blueZonePhase} ${stats.blueZoneTimer}s`
+                  : `🔵 Z${stats.blueZonePhase} ${stats.blueZoneTimer}s`}
+              </span>
+
+              <span
+                className={`px-2 py-0.5 rounded-lg border font-extrabold text-[9.5px] tabular-nums ${
+                  stats.wastedChappals > 10
+                    ? 'bg-rose-700 text-white border-white animate-pulse'
+                    : stats.wastedChappals >= 7
+                    ? 'bg-amber-600 text-white border-white'
+                    : 'bg-[#0e0a1a]/75 text-slate-200 border-white/40'
+                }`}
+                title="Wasted Chappals (10 ke baad har miss par -5 HP)"
+              >
+                🩴 {stats.wastedChappals}/10{stats.wastedChappals > 10 ? ' (-5 HP)' : ''}
               </span>
 
               {activePowerLabel && activePowerTime > 0 && (
@@ -709,11 +793,11 @@ export const HUD: React.FC<HUDProps> = ({
 
             {/* Desktop Website Controls Bar */}
             <div className="hidden lg:flex items-center gap-3 px-3.5 py-1 rounded-xl bg-[#0e0a1a]/75 border border-white/25 text-[11px] font-bold text-white/90">
-              <span>WASD / Arrows: Fly</span>
+              <span>Joystick / WASD: Fly & Turn</span>
               <span className="text-white/40">·</span>
-              <span>Click: Throw Chappal</span>
+              <span>Tap / Click: Hit</span>
               <span className="text-white/40">·</span>
-              <span>Space: Boost / Escape</span>
+              <span>Space: Boost</span>
               <span className="text-white/40">·</span>
               <button
                 type="button"

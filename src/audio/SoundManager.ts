@@ -44,17 +44,23 @@ class SoundManager {
   private transformerGain: GainNode | null = null;
 
   // Real MP3 Meme AudioBuffer Cache (zero-lag Web Audio playback!)
+  private memeRawBytes: Map<string, ArrayBuffer> = new Map();
   private memeAudioBuffers: Map<string, AudioBuffer> = new Map();
   private memeAudioLoading: Map<string, Promise<AudioBuffer | null>> = new Map();
   private activeMemeVoiceSource: AudioBufferSourceNode | null = null;
+  private activeMemeVoiceGain: GainNode | null = null;
+  private activeHtmlAudio: HTMLAudioElement | null = null;
   private activeMemeVoiceEndsAt: number = 0;
+  private activeVoiceUrl: string | null = null;
+  private voiceRequestId: number = 0;
+  private recentVoiceTimes: Map<number, number> = new Map();
   private preloadStarted: boolean = false;
   private lastPickedHitId: number = -1;
   private lastPickedMissId: number = -1;
   private hitShuffleBag: number[] = [];
   private missShuffleBag: number[] = [];
-  private nextHitGapMs: number = 950;
-  private nextMissGapMs: number = 1550;
+  private nextHitGapMs: number = 880;
+  private nextMissGapMs: number = 1400;
 
   public onMemePlayed?: (caption: string, id: IndianMemeId) => void;
 
@@ -66,6 +72,7 @@ class SoundManager {
       if (savedVoice === 'false') this.voiceEnabled = false;
     } catch {}
     this.bindVoices();
+    this.prefetchRawMemeBytes();
   }
 
   private getOutputNode(): AudioNode | null {
@@ -168,11 +175,26 @@ class SoundManager {
     }
   }
 
+  private prefetchRawMemeBytes() {
+    if (typeof window === 'undefined' || typeof fetch === 'undefined') return;
+    MEME_DIALOGUES.forEach((m) => {
+      if (m.enabled !== false && m.audioUrl && !this.memeRawBytes.has(m.audioUrl)) {
+        const url = m.audioUrl;
+        void fetch(url)
+          .then((r) => (r.ok ? r.arrayBuffer() : null))
+          .then((buf) => {
+            if (buf) this.memeRawBytes.set(url, buf);
+          })
+          .catch(() => {});
+      }
+    });
+  }
+
   private preloadRealMemeClips() {
     if (this.preloadStarted) return;
     this.preloadStarted = true;
     MEME_DIALOGUES.forEach((m) => {
-      if (m.audioUrl) {
+      if (m.enabled !== false && m.audioUrl) {
         void this.loadAudioBuffer(m.audioUrl);
       }
     });
@@ -188,10 +210,15 @@ class SoundManager {
       try {
         this.initContext();
         if (!this.ctx) return null;
-        const res = await fetch(url);
-        if (!res.ok) return null;
-        const arr = await res.arrayBuffer();
-        const decoded = await this.ctx.decodeAudioData(arr);
+        let raw = this.memeRawBytes.get(url);
+        if (!raw) {
+          const res = await fetch(url);
+          if (!res.ok) return null;
+          raw = await res.arrayBuffer();
+          this.memeRawBytes.set(url, raw);
+        }
+        // decodeAudioData detaches the ArrayBuffer, so pass a slice copy!
+        const decoded = await this.ctx.decodeAudioData(raw.slice(0));
         this.memeAudioBuffers.set(url, decoded);
         return decoded;
       } catch {
@@ -224,13 +251,43 @@ class SoundManager {
   }
 
   private stopActiveRealMemeVoice() {
-    if (this.activeMemeVoiceSource) {
+    if (this.activeMemeVoiceGain && this.ctx) {
       try {
-        this.activeMemeVoiceSource.stop();
+        const t = this.ctx.currentTime;
+        this.activeMemeVoiceGain.gain.cancelScheduledValues(t);
+        this.activeMemeVoiceGain.gain.setTargetAtTime(0.0001, t, 0.015);
       } catch {}
+    }
+    const oldSrc = this.activeMemeVoiceSource;
+    if (oldSrc) {
+      window.setTimeout(() => {
+        try {
+          oldSrc.stop();
+          oldSrc.disconnect();
+        } catch {}
+      }, 35);
       this.activeMemeVoiceSource = null;
+      this.activeMemeVoiceGain = null;
+    }
+    if (this.activeHtmlAudio) {
+      try {
+        this.activeHtmlAudio.pause();
+        this.activeHtmlAudio.currentTime = 0;
+      } catch {}
+      this.activeHtmlAudio = null;
     }
     this.activeMemeVoiceEndsAt = 0;
+    this.activeVoiceUrl = null;
+  }
+
+  public stopAllVoices() {
+    this.voiceRequestId++;
+    this.stopActiveRealMemeVoice();
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {}
+    }
   }
 
   public getMuted(): boolean {
@@ -263,11 +320,30 @@ class SoundManager {
       localStorage.setItem('chappal_voice_enabled', String(enabled));
     } catch {}
     if (!enabled) {
-      this.stopActiveRealMemeVoice();
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
-      }
+      this.stopAllVoices();
     }
+  }
+
+  private playHtmlAudioFallback(url: string, volume: number = 0.95, reqId?: number) {
+    if (typeof Audio === 'undefined' || this.isMuted || !this.voiceEnabled) return;
+    if (reqId !== undefined && reqId !== this.voiceRequestId) return;
+    try {
+      this.stopActiveRealMemeVoice();
+      const el = new Audio(url);
+      el.volume = Math.max(0, Math.min(1, volume));
+      this.activeHtmlAudio = el;
+      this.activeVoiceUrl = url;
+      this.lastSpeechTime = performance.now();
+      this.activeMemeVoiceEndsAt = this.lastSpeechTime + 2600;
+      el.onended = () => {
+        if (this.activeHtmlAudio === el) {
+          this.activeHtmlAudio = null;
+          this.activeVoiceUrl = null;
+          this.activeMemeVoiceEndsAt = 0;
+        }
+      };
+      void el.play().catch(() => {});
+    } catch {}
   }
 
   private playRealAudioClip(
@@ -284,44 +360,60 @@ class SoundManager {
   ): boolean {
     if (this.isMuted || !this.voiceEnabled) return false;
     const now = performance.now();
-    const cooldown = options?.cooldownMs ?? 1250;
+    const cooldown = options?.cooldownMs ?? 950;
     const force = options?.force ?? false;
+
+    // Never restart the exact same clip while it is actively playing
+    if (this.activeVoiceUrl === url && now < this.activeMemeVoiceEndsAt) {
+      return false;
+    }
 
     if (!force && (now < this.activeMemeVoiceEndsAt || now - this.lastSpeechTime < cooldown)) {
       return false;
     }
 
+    const reqId = ++this.voiceRequestId;
     const out = this.getOutputNode();
-    if (!out || !this.ctx) return false;
+    if (!out || !this.ctx) {
+      this.playHtmlAudioFallback(url, options?.volume ?? 0.95, reqId);
+      return true;
+    }
+    if (this.ctx.state === 'suspended') {
+      void this.ctx.resume().catch(() => {});
+    }
 
     const startBuffer = (buffer: AudioBuffer) => {
-      if (this.isMuted || !this.voiceEnabled || !this.ctx) return;
+      if (reqId !== this.voiceRequestId || this.isMuted || !this.voiceEnabled || !this.ctx) return;
       const outNode = this.getOutputNode();
       if (!outNode) return;
+      if (this.ctx.state === 'suspended') {
+        void this.ctx.resume().catch(() => {});
+      }
 
       this.stopActiveRealMemeVoice();
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        try {
-          window.speechSynthesis.cancel();
-        } catch {}
-      }
 
       const src = this.ctx.createBufferSource();
       const gain = this.ctx.createGain();
       src.buffer = buffer;
-      gain.gain.setValueAtTime(options?.volume ?? 1.08, this.ctx.currentTime);
+      gain.gain.setValueAtTime(options?.volume ?? 1.12, this.ctx.currentTime);
       src.connect(gain);
       gain.connect(outNode);
 
       src.onended = () => {
         if (this.activeMemeVoiceSource === src) {
           this.activeMemeVoiceSource = null;
+          this.activeMemeVoiceGain = null;
+          this.activeVoiceUrl = null;
+          this.activeMemeVoiceEndsAt = 0;
         }
       };
 
       this.activeMemeVoiceSource = src;
+      this.activeMemeVoiceGain = gain;
+      this.activeVoiceUrl = url;
       this.lastSpeechTime = performance.now();
-      this.activeMemeVoiceEndsAt = this.lastSpeechTime + Math.min(buffer.duration * 1000, 3800);
+      // Respect real clip duration (capped at 4.8s) so clips finish cleanly without restarting/overlapping
+      this.activeMemeVoiceEndsAt = this.lastSpeechTime + Math.min(buffer.duration * 1000 + 250, 4800);
       src.start(0);
 
       if (options?.notifyMeme && options?.text && options?.sting) {
@@ -335,15 +427,19 @@ class SoundManager {
       return true;
     }
 
-    if (options?.waitAndPlayIfLoading) {
-      void this.loadAudioBuffer(url).then((buf) => {
-        if (buf) startBuffer(buf);
-      });
-      return true;
-    }
-
-    void this.loadAudioBuffer(url);
-    return false;
+    // Reserve timing window cleanly while async decode completes
+    this.activeVoiceUrl = url;
+    this.lastSpeechTime = now;
+    this.activeMemeVoiceEndsAt = now + 1800;
+    void this.loadAudioBuffer(url).then((buf) => {
+      if (reqId !== this.voiceRequestId) return;
+      if (buf) {
+        startBuffer(buf);
+      } else {
+        this.playHtmlAudioFallback(url, options?.volume ?? 0.95, reqId);
+      }
+    });
+    return true;
   }
 
   private drawFromShuffleBag(
@@ -352,8 +448,8 @@ class SoundManager {
     lastId: number
   ): MemeDialogue | null {
     if (candidates.length === 0) return null;
+    const now = performance.now();
     const validIds = new Set(candidates.map((c) => c.id));
-    // Prune any stale IDs from the bag
     for (let i = bag.length - 1; i >= 0; i--) {
       if (!validIds.has(bag[i])) bag.splice(i, 1);
     }
@@ -368,6 +464,18 @@ class SoundManager {
       }
       bag.push(...fresh);
     }
+
+    // Avoid repeating any voice played within the last 10 seconds if alternatives exist
+    const nonRecentIdx = [...bag].reverse().findIndex((id) => {
+      const prev = this.recentVoiceTimes.get(id) ?? 0;
+      return id !== lastId && now - prev > 10000;
+    });
+    if (nonRecentIdx !== -1) {
+      const bagIdx = bag.length - 1 - nonRecentIdx;
+      const [pickedId] = bag.splice(bagIdx, 1);
+      return candidates.find((c) => c.id === pickedId) || candidates[0];
+    }
+
     const nextId = bag.pop()!;
     return candidates.find((c) => c.id === nextId) || candidates[0];
   }
@@ -389,6 +497,9 @@ class SoundManager {
       notifyMeme: options?.notifyMeme ?? false,
       waitAndPlayIfLoading: true,
     });
+    if (played) {
+      this.recentVoiceTimes.set(picked.id, performance.now());
+    }
     return played ? picked : null;
   }
 
@@ -425,19 +536,19 @@ class SoundManager {
   }
 
   public playHitMemeDialogue(npcGender?: 'male' | 'female', force: boolean = false): MemeDialogue | null {
+    if (this.isMuted || !this.voiceEnabled) return null;
     const enabledHitPool = MEME_DIALOGUES.filter(
       (m) => m.enabled !== false && Boolean(m.audioUrl) && (m.role === 'hit' || m.role === 'both')
     );
     if (enabledHitPool.length === 0) return null;
 
-    // Unexpected trigger ratio: ~72% chance on normal hit + randomized cooldown gap (850-1850ms)
+    const now = performance.now();
     if (!force) {
+      if (now < this.activeMemeVoiceEndsAt) return null;
       if (!this.canPlay('hitMeme', this.nextHitGapMs)) return null;
-      if (Math.random() > 0.74) return null;
-      this.nextHitGapMs = 850 + Math.floor(Math.random() * 1000);
+      this.nextHitGapMs = 900 + Math.floor(Math.random() * 900);
     }
 
-    // Prefer female real clip occasionally when hitting female NPC, else draw unexpected shuffle bag
     const femalePool =
       npcGender === 'female' ? enabledHitPool.filter((m) => m.gender === 'female') : [];
     const useFemale = femalePool.length > 0 && Math.random() < 0.45;
@@ -446,48 +557,62 @@ class SoundManager {
       : this.drawFromShuffleBag(this.hitShuffleBag, enabledHitPool, this.lastPickedHitId);
     if (!picked || !picked.audioUrl) return null;
 
-    this.lastPickedHitId = picked.id;
     const played = this.playRealAudioClip(picked.audioUrl, {
       force,
-      cooldownMs: force ? 0 : 750,
-      text: picked.text,
-      sting: picked.sting,
-      notifyMeme: false,
-      waitAndPlayIfLoading: force,
-    });
-    return played ? picked : null;
-  }
-
-  public playMissSystemDialogue(): MemeDialogue | null {
-    const enabledMissPool = MEME_DIALOGUES.filter(
-      (m) => m.enabled !== false && Boolean(m.audioUrl) && (m.role === 'miss' || m.role === 'both')
-    );
-    if (enabledMissPool.length === 0) return null;
-
-    // Unexpected miss ratio: ~68% chance with randomized cooldown (1350-2600ms)
-    if (!this.canPlay('missSystem', this.nextMissGapMs)) {
-      return null;
-    }
-    this.nextMissGapMs = 1350 + Math.floor(Math.random() * 1250);
-    if (Math.random() > 0.7) {
-      this.playMissTone();
-      return null;
-    }
-
-    const picked = this.drawFromShuffleBag(this.missShuffleBag, enabledMissPool, this.lastPickedMissId);
-    if (!picked || !picked.audioUrl) return null;
-    this.lastPickedMissId = picked.id;
-
-    this.playMissTone();
-    this.playRealAudioClip(picked.audioUrl, {
-      force: true,
-      cooldownMs: 0,
+      cooldownMs: force ? 0 : 850,
       text: picked.text,
       sting: picked.sting,
       notifyMeme: false,
       waitAndPlayIfLoading: true,
     });
-    return picked;
+    if (played) {
+      this.lastPickedHitId = picked.id;
+      this.recentVoiceTimes.set(picked.id, performance.now());
+    }
+    return played ? picked : null;
+  }
+
+  public playMissSystemDialogue(force: boolean = false): MemeDialogue | null {
+    if (this.isMuted || !this.voiceEnabled) {
+      this.playMissTone();
+      return null;
+    }
+    const enabledMissPool = MEME_DIALOGUES.filter(
+      (m) => m.enabled !== false && Boolean(m.audioUrl) && (m.role === 'miss' || m.role === 'both')
+    );
+    if (enabledMissPool.length === 0) return null;
+
+    const now = performance.now();
+    if (!force) {
+      if (now < this.activeMemeVoiceEndsAt) {
+        this.playMissTone();
+        return null;
+      }
+      if (!this.canPlay('missSystem', this.nextMissGapMs)) {
+        this.playMissTone();
+        return null;
+      }
+      this.nextMissGapMs = 1400 + Math.floor(Math.random() * 1100);
+    }
+
+    const picked = this.drawFromShuffleBag(this.missShuffleBag, enabledMissPool, this.lastPickedMissId);
+    if (!picked || !picked.audioUrl) return null;
+
+    this.playMissTone();
+    const played = this.playRealAudioClip(picked.audioUrl, {
+      force,
+      cooldownMs: force ? 0 : 1200,
+      text: picked.text,
+      sting: picked.sting,
+      notifyMeme: false,
+      waitAndPlayIfLoading: true,
+    });
+    if (played) {
+      this.lastPickedMissId = picked.id;
+      this.recentVoiceTimes.set(picked.id, performance.now());
+      return picked;
+    }
+    return null;
   }
 
   private playVocalFormant(gender: 'male' | 'female' | 'system') {
@@ -932,13 +1057,7 @@ class SoundManager {
       }
     }, 1750);
 
-    const crowdBurstTimer = window.setInterval(() => {
-      if (!this.isMuted && this.activeMode === 'city' && Math.random() > 0.35) {
-        this.playVocalFormant(Math.random() > 0.5 ? 'female' : 'male');
-      }
-    }, 2800);
-
-    this.ambienceIntervals.push(hornTimer, crowdBurstTimer);
+    this.ambienceIntervals.push(hornTimer);
   }
 
   // 2. UP/BIHAR GAON: Field breeze + 7 bird voices + distant Mandir Ghanti!
@@ -1744,6 +1863,81 @@ class SoundManager {
     g.connect(out);
     osc.start(t);
     osc.stop(t + 0.2);
+  }
+
+  public playBlueZoneTick() {
+    if (this.isMuted || !this.canPlay('blueZone', 700)) return;
+    const out = this.getOutputNode();
+    if (!out || !this.ctx) return;
+    const t = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(620, t);
+    osc.frequency.exponentialRampToValueAtTime(280, t + 0.14);
+    g.gain.setValueAtTime(0.18, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
+    osc.connect(g);
+    g.connect(out);
+    osc.start(t);
+    osc.stop(t + 0.17);
+  }
+
+  public playObstacleCrash() {
+    if (this.isMuted || !this.canPlay('obsCrash', 260)) return;
+    const out = this.getOutputNode();
+    if (!out || !this.ctx) return;
+    const t = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(190, t);
+    osc.frequency.exponentialRampToValueAtTime(42, t + 0.26);
+    g.gain.setValueAtTime(0.5, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.28);
+    osc.connect(g);
+    g.connect(out);
+    osc.start(t);
+    osc.stop(t + 0.3);
+  }
+
+  public playBalloonPop() {
+    if (this.isMuted || !this.canPlay('balloonPop', 40)) return;
+    const out = this.getOutputNode();
+    if (!out || !this.ctx) return;
+    const t = this.ctx.currentTime;
+
+    // Snappy pitch-drop pop
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(520 + Math.random() * 140, t);
+    osc.frequency.exponentialRampToValueAtTime(110, t + 0.085);
+    g.gain.setValueAtTime(0.42, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.095);
+    osc.connect(g);
+    g.connect(out);
+    osc.start(t);
+    osc.stop(t + 0.1);
+
+    // Crisp latex snap noise burst
+    const nBuf = this.createNoiseBuffer(0.06, 'white');
+    if (nBuf) {
+      const nSrc = this.ctx.createBufferSource();
+      nSrc.buffer = nBuf;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(2200, t);
+      bp.Q.setValueAtTime(1.1, t);
+      const ng = this.ctx.createGain();
+      ng.gain.setValueAtTime(0.36, t);
+      ng.gain.exponentialRampToValueAtTime(0.001, t + 0.055);
+      nSrc.connect(bp);
+      bp.connect(ng);
+      ng.connect(out);
+      nSrc.start(t);
+      nSrc.stop(t + 0.06);
+    }
   }
 }
 

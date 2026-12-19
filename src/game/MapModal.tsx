@@ -153,20 +153,23 @@ export const MapModal: React.FC<MapModalProps> = ({ isOpen, onClose, gameWorld }
 
         ctx.fillStyle = '#ffd166';
         ctx.beginPath();
-        ctx.arc(lx, ly, 10, 0, Math.PI * 2);
+        ctx.arc(lx, ly, 8, 0, Math.PI * 2);
         ctx.fill();
         ctx.strokeStyle = '#1a1423';
-        ctx.lineWidth = 2.5;
+        ctx.lineWidth = 2;
         ctx.stroke();
 
-        ctx.font = '13px sans-serif';
+        ctx.font = '10.5px sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(lm.icon, lx, ly);
 
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+        ctx.font = 'bold 8.5px sans-serif';
+        const tw = ctx.measureText(lm.name).width;
+        ctx.fillRect(lx - tw / 2 - 3, ly + 8.5, tw + 6, 11);
         ctx.fillStyle = '#ffffff';
-        ctx.font = 'bold 10px sans-serif';
-        ctx.fillText(lm.name, lx, ly + 15);
+        ctx.fillText(lm.name, lx, ly + 14);
       });
 
       // Player
@@ -202,6 +205,33 @@ export const MapModal: React.FC<MapModalProps> = ({ isOpen, onClose, gameWorld }
       ctx.lineTo(0, -12);
       ctx.stroke();
 
+      ctx.restore();
+
+      // PUBG Blue Zone Outer Mask & Ring + White Safe Zone Target Ring
+      const bzX = center + gameWorld.blueCenterX * scale;
+      const bzY = center + gameWorld.blueCenterZ * scale;
+      const bzR = Math.max(8, gameWorld.blueRadius * scale);
+      ctx.save();
+      ctx.fillStyle = 'rgba(14, 165, 233, 0.28)';
+      ctx.beginPath();
+      ctx.rect(0, 0, w, h);
+      ctx.arc(bzX, bzY, bzR, 0, Math.PI * 2, true);
+      ctx.fill();
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.arc(bzX, bzY, bzR, 0, Math.PI * 2);
+      ctx.stroke();
+
+      const szX = center + gameWorld.safeCenterX * scale;
+      const szY = center + gameWorld.safeCenterZ * scale;
+      const szR = Math.max(6, gameWorld.safeRadius * scale);
+      ctx.setLineDash([6, 4]);
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2.0;
+      ctx.beginPath();
+      ctx.arc(szX, szY, szR, 0, Math.PI * 2);
+      ctx.stroke();
       ctx.restore();
 
       animId = requestAnimationFrame(renderMap);
@@ -271,16 +301,22 @@ export const MapModal: React.FC<MapModalProps> = ({ isOpen, onClose, gameWorld }
           className="w-full aspect-square border-3 border-[#1a1423] rounded-xl cursor-crosshair mx-auto shadow-inner bg-slate-900"
         />
 
+        <div className="mt-1.5 flex flex-wrap items-center justify-center gap-3 text-[10px] font-bold text-[#5c4d7d]">
+          <span>🔵 Blue Zone (Bahar HP Kat-ti Hai)</span>
+          <span>⚪ Safe Circle</span>
+          <span>🥟 Samosa (+35 HP)</span>
+        </div>
+
         {/* Landmarks Quick Travel */}
-        <div className="mt-3 flex flex-wrap gap-1.5 justify-center">
+        <div className="mt-2.5 max-h-28 overflow-y-auto grid grid-cols-2 sm:grid-cols-3 gap-1.5 pr-0.5">
           {gameWorld.landmarks.map((lm) => (
             <button
               key={lm.id}
               onClick={() => handleLandmarkClick(lm)}
-              className="px-2.5 py-1 bg-white border-2 border-[#1a1423] rounded-lg text-xs font-black shadow-[0_2px_0_#1a1423] hover:bg-[#ffd166] cursor-pointer flex items-center gap-1"
+              className="px-2 py-1 bg-white border-2 border-[#1a1423] rounded-lg text-[10.5px] font-black shadow-[0_2px_0_#1a1423] hover:bg-[#ffd166] cursor-pointer flex items-center gap-1 min-w-0"
             >
-              <span>{lm.icon}</span>
-              <span>{lm.name}</span>
+              <span className="shrink-0">{lm.icon}</span>
+              <span className="truncate">{lm.name}</span>
             </button>
           ))}
         </div>

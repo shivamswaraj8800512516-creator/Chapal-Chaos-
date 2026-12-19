@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { getDailyModifier, getExclusiveDailyDesiTitle } from './dailyModifier';
 import { GameMode, GameStats, LeaderboardEntry } from './types';
 
 const LEADERBOARD_KEY = 'chappal_leaderboard_v1';
@@ -92,6 +93,11 @@ export function recordLeaderboardScore(stats: GameStats, playerName?: string): L
   const name = savePlayerName(playerName || getSavedPlayerName());
   const current = getLeaderboard();
 
+  const dailyMod = stats.isDailyMode ? getDailyModifier() : null;
+  const rankTitle = dailyMod
+    ? getExclusiveDailyDesiTitle(stats.score, dailyMod)
+    : getFunnyRankTitle(stats.score);
+
   const entry: LeaderboardEntry = {
     id: `run-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     playerName: name,
@@ -100,7 +106,10 @@ export function recordLeaderboardScore(stats: GameStats, playerName?: string): L
     mapId: stats.mapId,
     level: stats.level,
     mobEscapes: stats.mobEscapes,
-    rankTitle: getFunnyRankTitle(stats.score),
+    rankTitle,
+    isDaily: stats.isDailyMode || undefined,
+    dailyModifierTitle: stats.isDailyMode ? stats.dailyModifierTitle || dailyMod?.title : undefined,
+    dailyMultiplier: stats.isDailyMode ? stats.dailyMultiplier : undefined,
     createdAt: Date.now(),
   };
 

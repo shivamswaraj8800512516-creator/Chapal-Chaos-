@@ -6,6 +6,7 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { soundManager } from '../audio/SoundManager';
+import { DailyModifierSpec, getDailyModifier } from './dailyModifier';
 import {
   createAutoRickshaw,
   createCartoonBanyanTree,
@@ -19,6 +20,7 @@ import {
   createDesiHandpump,
   createFerrisWheel,
   createFloatingBalloon,
+  createFlyingBird,
   createGoldenSamosa,
   createLPGCylinder,
   createMautKaKuan,
@@ -32,6 +34,7 @@ import {
   createPlayerGlider,
   createPowerUpMesh,
   createSarsonPatch,
+  createSkyCloud,
   createStreetDog,
   createStreetLamp,
   createTransformerPole,
@@ -60,6 +63,31 @@ import {
   WeaponType,
   WorldParticle,
 } from './types';
+
+interface ObstacleCollider {
+  id: string;
+  kind: 'tree' | 'house' | 'cloud' | 'bird';
+  x: number;
+  y: number;
+  z: number;
+  radiusXZ: number;
+  minY: number;
+  maxY: number;
+  mesh?: THREE.Group;
+  vx?: number;
+  vz?: number;
+  baseY?: number;
+  phase?: number;
+}
+
+interface ThrowTracker {
+  remaining: number;
+  anyHit: boolean;
+  isBomb: boolean;
+  isAutoStorm: boolean;
+  x: number;
+  z: number;
+}
 
 // Pre-allocated math helpers for zero-GC 60fps loop
 const _vecA = new THREE.Vector3();
@@ -124,7 +152,17 @@ export class GameWorld {
   private melaCarousel: { rotorGroup: THREE.Group; horses: THREE.Group[] } | null = null;
   private melaPirate: { swingPivot: THREE.Group } | null = null;
   private melaMaut: { bikePivot: THREE.Group } | null = null;
-  private melaBalloons: Array<{ mesh: THREE.Group; baseY: number; phase: number; speed: number }> = [];
+  private melaBalloons: Array<{
+    mesh: THREE.Group;
+    baseX: number;
+    baseY: number;
+    baseZ: number;
+    phase: number;
+    speed: number;
+    colorHex: number;
+    active: boolean;
+    respawnTimer: number;
+  }> = [];
   private melaRideClock: number = 0;
 
   // Unexpected Mid-Level Journey Flags & FX
@@ -157,13 +195,46 @@ export class GameWorld {
   public goldenSamosas: GoldenSamosaEntity[] = [];
   private samosaMeshes: Map<string, THREE.Group> = new Map();
 
-  // Player state
+  // Daily Random Modifier Mode
+  public isDailyMode: boolean = false;
+  public dailyModifier: DailyModifierSpec = getDailyModifier();
+
+  // PUBG-style Shrinking Blue Zone
+  public blueCenterX: number = 0;
+  public blueCenterZ: number = 0;
+  public blueRadius: number = 148;
+  public safeCenterX: number = 0;
+  public safeCenterZ: number = 0;
+  public safeRadius: number = 92;
+  public blueZonePhase: number = 1;
+  public blueZoneTimer: number = 24;
+  public blueZoneShrinking: boolean = false;
+  public outsideBlueZone: boolean = false;
+  private blueStartX: number = 0;
+  private blueStartZ: number = 0;
+  private blueStartRadius: number = 148;
+  private blueShrinkTotal: number = 18;
+  private blueZoneWallMesh: THREE.Mesh | null = null;
+  private blueZoneRingMesh: THREE.Mesh | null = null;
+  private safeZoneRingMesh: THREE.Mesh | null = null;
+  private blueZoneDamageAccum: number = 0;
+
+  // Obstacle Colliders (Trees, Houses, Clouds, Flying Birds -> -40 HP)
+  private obstacles: ObstacleCollider[] = [];
+  private obstacleHitCooldown: number = 0;
+  private spawnGraceTimer: number = 2.0;
+
+  // Wasted Chappal Tracker (>10 wasted -> -5 HP per extra miss)
+  private throwIdCounter: number = 1;
+  private throwTrackers: Map<number, ThrowTracker> = new Map();
+
+  // Player state & steering physics
   public playerGroup!: THREE.Group;
   public playerPos = new THREE.Vector3(0, 8.5, 10);
   public playerVel = new THREE.Vector3(0, 0, 0);
   public playerRot = new THREE.Euler(0, 0, 0, 'YXZ');
   public targetHeading = 0;
-  public playerSpeed = 23;
+  public playerSpeed = 15.5;
   public playerHealth = 100;
   public maxHealth = 100;
   public isBeaten = false;
@@ -222,10 +293,18 @@ export class GameWorld {
     mapId: 'city',
     level: 1,
     levelHits: 0,
-    levelGoal: 10,
+    levelGoal: 50,
     kutaiDmg: 5,
     crowdCount: 220,
     matchTimeLeft: 300,
+    wastedChappals: 0,
+    isDailyMode: false,
+    dailyModifierTitle: undefined,
+    dailyMultiplier: 1,
+    blueZonePhase: 1,
+    blueZoneTimer: 24,
+    blueZoneShrinking: false,
+    outsideBlueZone: false,
   };
 
   // UI Callbacks
@@ -241,6 +320,7 @@ export class GameWorld {
   public onBlackout?: (isBlackout: boolean) => void;
   public onDustStorm?: (active: boolean) => void;
   public onEventBanner?: (text: string | null) => void;
+  public onBlueZoneChange?: (outside: boolean) => void;
 
   public isBlackout: boolean = false;
   private blackoutTimer: number = 11.0;
@@ -313,6 +393,15 @@ export class GameWorld {
       if (savedBest) this.stats.bestScore = parseInt(savedBest, 10) || 0;
     } catch {}
 
+    this.canvas.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
+      cancelAnimationFrame(this.animFrameId);
+    });
+    this.canvas.addEventListener('webglcontextrestored', () => {
+      this.rebuildWorld(this.isPlaying);
+      this.startLoop();
+    });
+
     this.rebuildWorld(false);
     this.setupInputs();
     this.setupResize();
@@ -321,21 +410,63 @@ export class GameWorld {
     this.startLoop();
   }
 
+  private registerObstacle(
+    kind: ObstacleCollider['kind'],
+    x: number,
+    y: number,
+    z: number,
+    radiusXZ: number,
+    minY: number,
+    maxY: number,
+    mesh?: THREE.Group
+  ): ObstacleCollider {
+    const obs: ObstacleCollider = {
+      id: `${kind}-${this.obstacles.length}`,
+      kind,
+      x,
+      y,
+      z,
+      radiusXZ,
+      minY,
+      maxY,
+      mesh,
+    };
+    this.obstacles.push(obs);
+    return obs;
+  }
+
+  private awardScore(basePoints: number): number {
+    const mult = this.isDailyMode ? this.dailyModifier.scoreMultiplier : 1;
+    const finalPts = Math.round(basePoints * mult);
+    this.stats.score += finalPts;
+    if (this.stats.score > this.stats.bestScore) {
+      this.stats.bestScore = this.stats.score;
+      try { localStorage.setItem('chappal_best_score', String(this.stats.bestScore)); } catch {}
+    }
+    return finalPts;
+  }
+
   private rebuildWorld(startAudio: boolean) {
     this.streetLampBulbs = [];
     this.transformerPositions = [];
     this.particleMeshPool = [];
+    this.obstacles = [];
     this.melaFerris = null;
     this.melaCarousel = null;
     this.melaPirate = null;
     this.melaMaut = null;
     this.melaBalloons = [];
+    this.blueZoneWallMesh = null;
+    this.blueZoneRingMesh = null;
+    this.safeZoneRingMesh = null;
     this.instBody = this.instHead = this.instArmL = this.instArmR = this.instLegL = this.instLegR = this.instWeapon = null;
 
     this.initLightsAndSky();
     this.buildEnvironment();
     this.initFxObjects();
+    this.buildBlueZoneMeshes();
     this.initPlayer();
+    this.spawnSkyCloudsAndBirds();
     this.spawnInstancedCrowdAndEntities();
     this.spawnLPGAndSamosas();
     this.spawnPowerUps();
@@ -485,6 +616,14 @@ export class GameWorld {
       { id: 'maut', name: 'Maut Ka Kuan', hindiName: 'मौत का कुआं', x: 46, z: 44, icon: '🏍️', description: '3D stunt bike riding on the wall!' },
       { id: 'mithai', name: 'Mithai Bazaar', hindiName: 'मिठाई बाज़ार', x: 0, z: -26, icon: '🥨', description: 'Jalebi, Gulab Jamun, Rasgulla, Barfi!' },
       { id: 'activities', name: 'Khel Tamasha', hindiName: 'खेल तमाशा', x: 0, z: 32, icon: '🎈', description: 'Balloon Shoot, Ring Toss & Magic Show!' },
+      { id: 'jalebi', name: 'Jalebi Corner', hindiName: 'जलेबी कॉर्नर', x: -18, z: -28, icon: '🟠', description: 'Garama garam desi jalebi!' },
+      { id: 'gulab', name: 'Gulab Jamun', hindiName: 'गुलाब जामुन', x: 18, z: -28, icon: '🍯', description: 'Meethe garam gulab jamun!' },
+      { id: 'rasgulla', name: 'Rasgulla Gate', hindiName: 'रसगुल्ला गेट', x: -18, z: -56, icon: '🍡', description: 'Spongy rasgulla & barfi lane' },
+      { id: 'chaat', name: 'Chaat Gali', hindiName: 'चाट गली', x: -78, z: -16, icon: '🌶️', description: 'Tikhi pani puri & aloo tikki' },
+      { id: 'kulfi', name: 'Kulfi Point', hindiName: 'कुल्फी पॉइंट', x: 78, z: -16, icon: '🍦', description: 'Matka malai kulfi adda' },
+      { id: 'balloon_booth', name: 'Balloon Shoot', hindiName: 'गुब्बारा शूट', x: -18, z: 32, icon: '🎯', description: 'Gubbare phodo aur score kamao!' },
+      { id: 'ring_toss', name: 'Ring Toss', hindiName: 'रिंग टॉस', x: 18, z: 32, icon: '⭕', description: 'Kismat aazmao mela stall' },
+      { id: 'magic_show', name: 'Magic Show', hindiName: 'जादू का खेल', x: 0, z: 68, icon: '🎩', description: 'Asli desi jaadugar show!' },
     ];
 
     // Mela Plaza Cross Roads + Central Circular Chowk
@@ -517,12 +656,14 @@ export class GameWorld {
     ferris.group.position.set(-46, 0, -42);
     ferris.group.rotation.y = Math.PI / 5;
     this.scene.add(ferris.group);
+    this.registerObstacle('house', -46, 0, -42, 4.8, 0, 22);
     this.melaFerris = { wheelGroup: ferris.wheelGroup, gondolas: ferris.gondolas };
 
     // 2. Merry-Go-Round (Chakri Carousel)
     const carousel = createMerryGoRound();
     carousel.group.position.set(46, 0, -42);
     this.scene.add(carousel.group);
+    this.registerObstacle('house', 46, 0, -42, 4.6, 0, 10);
     this.melaCarousel = { rotorGroup: carousel.rotorGroup, horses: carousel.horses };
 
     // 3. Colombus / Naav Jhula (Pirate Swing)
@@ -530,12 +671,14 @@ export class GameWorld {
     pirate.group.position.set(-48, 0, 44);
     pirate.group.rotation.y = -Math.PI / 6;
     this.scene.add(pirate.group);
+    this.registerObstacle('house', -48, 0, 44, 4.6, 0, 14);
     this.melaPirate = { swingPivot: pirate.swingPivot };
 
     // 4. Maut Ka Kuan + 3D Stunt Bike!
     const maut = createMautKaKuan();
     maut.group.position.set(46, 0, 44);
     this.scene.add(maut.group);
+    this.registerObstacle('house', 46, 0, 44, 5.2, 0, 10);
     this.melaMaut = { bikePivot: maut.bikePivot };
 
     // 5. 6 Authentic Mithai Stalls
@@ -552,6 +695,7 @@ export class GameWorld {
       stall.position.set(st.x, 0, st.z);
       stall.rotation.y = st.r;
       this.scene.add(stall);
+      this.registerObstacle('house', st.x, 0, st.z, 2.8, 0, 5.2);
     });
 
     // 6. 3 Activity Booths (Balloon Shoot, Ring Toss, Magic Show)
@@ -565,18 +709,31 @@ export class GameWorld {
       booth.position.set(ab.x, 0, ab.z);
       booth.rotation.y = ab.r;
       this.scene.add(booth);
+      this.registerObstacle('house', ab.x, 0, ab.z, 3.0, 0, 5.8);
     });
 
-    // 7. Floating 3D Balloons across Mela Sky!
+    // 7. Floating Poppable 3D Balloons across Mela Sky!
     const balloonColors = [0xff006e, 0xfacc15, 0x38bdf8, 0x4ade80, 0xf97316, 0xa855f7];
-    for (let i = 0; i < 24; i++) {
-      const b = createFloatingBalloon(balloonColors[i % balloonColors.length]);
-      const bx = (Math.random() - 0.5) * 165;
-      const bz = (Math.random() - 0.5) * 165;
-      const baseY = 6 + Math.random() * 14;
+    for (let i = 0; i < 32; i++) {
+      const colorHex = balloonColors[i % balloonColors.length];
+      const b = createFloatingBalloon(colorHex);
+      const bx = (Math.random() - 0.5) * 170;
+      const bz = (Math.random() - 0.5) * 170;
+      // Keep many balloons near glider & throw arc height so players can easily pop them!
+      const baseY = i < 18 ? 4.2 + Math.random() * 6.5 : 8.5 + Math.random() * 7.5;
       b.position.set(bx, baseY, bz);
       this.scene.add(b);
-      this.melaBalloons.push({ mesh: b, baseY, phase: Math.random() * Math.PI * 2, speed: 1.1 + Math.random() * 0.9 });
+      this.melaBalloons.push({
+        mesh: b,
+        baseX: bx,
+        baseY,
+        baseZ: bz,
+        phase: Math.random() * Math.PI * 2,
+        speed: 1.0 + Math.random() * 0.9,
+        colorHex,
+        active: true,
+        respawnTimer: 0,
+      });
     }
 
     // Lit Festive Street Lamps & Transformers
@@ -611,6 +768,14 @@ export class GameWorld {
       { id: 'sharma', name: 'Sharma Colony', hindiName: 'शर्मा कॉलोनी', x: -68, z: -64, icon: '🏠', description: 'Fastest mob aunty area!' },
       { id: 'mod', name: 'Andhera Mod', hindiName: 'अंधेरा मोड़', x: 66, z: 62, icon: '⚡', description: 'Transformer short circuit hub' },
       { id: 'park', name: 'Central Chauraha', hindiName: 'सेंट्रल चौराहा', x: 0, z: 68, icon: '🌳', description: 'Evening street hub' },
+      { id: 'verma', name: 'Verma Bakery', hindiName: 'वर्मा बेकरी', x: -94, z: -32, icon: '🥐', description: 'Patties, cream roll & chai!' },
+      { id: 'metro', name: 'Metro Gate', hindiName: 'मेट्रो गेट', x: 0, z: -88, icon: '🚇', description: 'Rush hour bheed point' },
+      { id: 'samosa', name: 'Samosa Adda', hindiName: 'समोसा अड्डा', x: 34, z: -14, icon: '🥟', description: 'Tez mirchi chutney corner' },
+      { id: 'coaching', name: 'Coaching Lane', hindiName: 'कोचिंग लेन', x: -34, z: 32, icon: '📚', description: 'Cycle & scooty jam zone' },
+      { id: 'rickshaw', name: 'Rickshaw Stand', hindiName: 'रिक्शा स्टैंड', x: 64, z: 12, icon: '🛺', description: 'Po-po horn wala chowk!' },
+      { id: 'substation', name: 'Substation Chowk', hindiName: 'सबस्टेशन चौक', x: 92, z: -34, icon: '🔌', description: 'Bijli cut ka asali adda' },
+      { id: 'panipuri', name: 'Panipuri Corner', hindiName: 'पानीपुरी कॉर्नर', x: -64, z: 0, icon: '🥣', description: 'Extra sukhi papdi ki jung' },
+      { id: 'rooftop', name: 'Rooftop Bazaar', hindiName: 'रूफटॉप बाज़ार', x: 32, z: 86, icon: '🛍️', description: 'Late night shopping gali' },
     ];
 
     const roadMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.85 });
@@ -653,6 +818,7 @@ export class GameWorld {
           house.position.set(ox, 0, oz);
           house.rotation.y = bx > 0 ? Math.PI : 0;
           this.scene.add(house);
+          this.registerObstacle('house', ox, 0, oz, 3.6, 0, h + 1.8);
         }
       });
     });
@@ -661,6 +827,18 @@ export class GameWorld {
       const tapri = createChaiTapri();
       tapri.position.set(spot.x, 0, spot.z);
       this.scene.add(tapri);
+      this.registerObstacle('house', spot.x, 0, spot.z, 1.8, 0, 3.2);
+    });
+
+    // City avenue trees for obstacle dodging
+    [
+      { x: -16, z: 42 }, { x: 16, z: -42 }, { x: -46, z: -16 },
+      { x: 46, z: 16 }, { x: -82, z: 16 }, { x: 82, z: -16 },
+    ].forEach((tr) => {
+      const tree = createCartoonBanyanTree(0.95);
+      tree.position.set(tr.x, 0, tr.z);
+      this.scene.add(tree);
+      this.registerObstacle('tree', tr.x, 0, tr.z, 3.1, 0, 10.5);
     });
 
     const isLit = this.mode === 'night' || this.mode === 'mela';
@@ -697,6 +875,13 @@ export class GameWorld {
       { id: 'kuaan', name: 'Purana Kuaan', hindiName: 'कुआं', x: 56, z: -22, icon: '🧱', description: 'Pathar ka kuaan' },
       { id: 'bailgadi', name: 'Bail-Gadi Stop', hindiName: 'बैल-गाड़ी', x: 58, z: 54, icon: '🐂', description: 'Sunhere bhoose ke dher' },
       { id: 'panchayat', name: 'Panchayat Ghar', hindiName: 'पंचायत घर', x: -64, z: 58, icon: '🏛️', description: 'Mukhiya ji ki baithak' },
+      { id: 'sarson_nw', name: 'Sarson Khet W', hindiName: 'सरसों खेत पश्चिम', x: -84, z: -78, icon: '🌼', description: 'Peela sarson khet!' },
+      { id: 'sarson_ne', name: 'Sarson Khet E', hindiName: 'सरसों खेत पूर्व', x: 84, z: -76, icon: '🌻', description: 'Gaon ka mast khet' },
+      { id: 'chaupal', name: 'Chaupal Chabutara', hindiName: 'चौपाल चबूतरा', x: -24, z: -32, icon: '🪘', description: 'Shaam ki dholak baithak' },
+      { id: 'talab', name: 'Pakka Talab', hindiName: 'पक्का तालाब', x: 84, z: 18, icon: '💧', description: 'Thandi hawa aur gaon ghat' },
+      { id: 'bazaar', name: 'Chhota Bazaar', hindiName: 'छोटा बाज़ार', x: -30, z: 68, icon: '🧺', description: 'Haat bazaar & sabzi mandi' },
+      { id: 'pashu', name: 'Pashu Haat', hindiName: 'पशु हाट', x: 34, z: 68, icon: '🐐', description: 'Bakra aur gaay ki toli' },
+      { id: 'pipal', name: 'Pipal Mor', hindiName: 'पीपल मोड़', x: -82, z: -22, icon: '🍃', description: 'Gaon ka purana mod' },
     ];
 
     [
@@ -717,9 +902,12 @@ export class GameWorld {
     pEW.rotation.x = -Math.PI / 2; pEW.position.set(0, 0.04, -4); this.scene.add(pEW);
 
     const mandir = createCartoonTemple(); mandir.position.set(0, 0, -48); this.scene.add(mandir);
+    this.registerObstacle('house', 0, 0, -48, 4.0, 0, 12);
     const banyan = createCartoonBanyanTree(1.4); banyan.position.set(0, 0, 32); this.scene.add(banyan);
+    this.registerObstacle('tree', 0, 0, 32, 4.4, 0, 14.5);
     const hp = createDesiHandpump(); hp.position.set(-52, 0, -18); this.scene.add(hp);
     const well = createCartoonWell(); well.position.set(56, 0, -22); this.scene.add(well);
+    this.registerObstacle('house', 56, 0, -22, 2.2, 0, 4.2);
     const cart = createCartoonBullockCart(); cart.position.set(58, 0, 54); cart.rotation.y = -0.3; this.scene.add(cart);
 
     [
@@ -734,15 +922,102 @@ export class GameWorld {
       hut.position.set(h.x, 0, h.z);
       hut.rotation.y = h.r;
       this.scene.add(hut);
+      this.registerObstacle('house', h.x, 0, h.z, 3.2, 0, 6.2);
     });
 
     for (let i = 0; i < 18; i++) {
       const a = (i / 18) * Math.PI * 2;
       const r = 28 + (i % 4) * 24;
-      const tree = createCartoonBanyanTree(0.85 + Math.random() * 0.35);
-      tree.position.set(Math.cos(a) * r, 0, Math.sin(a) * r);
+      const tx = Math.cos(a) * r;
+      const tz = Math.sin(a) * r;
+      const sc = 0.85 + Math.random() * 0.35;
+      const tree = createCartoonBanyanTree(sc);
+      tree.position.set(tx, 0, tz);
       this.scene.add(tree);
+      this.registerObstacle('tree', tx, 0, tz, 3.2 * sc, 0, 10.5 * sc);
     }
+  }
+
+  private buildBlueZoneMeshes() {
+    const wallGeo = new THREE.CylinderGeometry(1, 1, 58, 64, 1, true);
+    const wallMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.24,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.blueZoneWallMesh = new THREE.Mesh(wallGeo, wallMat);
+    this.blueZoneWallMesh.position.set(this.blueCenterX, 29, this.blueCenterZ);
+    this.blueZoneWallMesh.scale.set(this.blueRadius, 1, this.blueRadius);
+    this.scene.add(this.blueZoneWallMesh);
+
+    const blueRingGeo = new THREE.RingGeometry(0.985, 1.0, 64);
+    const blueRingMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.85,
+    });
+    this.blueZoneRingMesh = new THREE.Mesh(blueRingGeo, blueRingMat);
+    this.blueZoneRingMesh.rotation.x = -Math.PI / 2;
+    this.blueZoneRingMesh.position.set(this.blueCenterX, 0.16, this.blueCenterZ);
+    this.blueZoneRingMesh.scale.set(this.blueRadius, this.blueRadius, 1);
+    this.scene.add(this.blueZoneRingMesh);
+
+    const safeRingGeo = new THREE.RingGeometry(0.988, 1.0, 64);
+    const safeRingMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.82,
+    });
+    this.safeZoneRingMesh = new THREE.Mesh(safeRingGeo, safeRingMat);
+    this.safeZoneRingMesh.rotation.x = -Math.PI / 2;
+    this.safeZoneRingMesh.position.set(this.safeCenterX, 0.19, this.safeCenterZ);
+    this.safeZoneRingMesh.scale.set(this.safeRadius, this.safeRadius, 1);
+    this.scene.add(this.safeZoneRingMesh);
+  }
+
+  private spawnSkyCloudsAndBirds() {
+    const isStormy = this.mode === 'rainy' || this.mode === 'night';
+    const cloudSpots = this.generateStratifiedPositions(14, 22);
+    cloudSpots.forEach((p, i) => {
+      let cx = p.x;
+      let cz = p.z;
+      if (Math.hypot(cx, cz - 10) < 20) cx += cx >= 0 ? 22 : -22;
+      const cy = 8.4 + (i % 4) * 1.4;
+      const cloud = createSkyCloud(isStormy);
+      cloud.position.set(cx, cy, cz);
+      this.scene.add(cloud);
+      const obs = this.registerObstacle('cloud', cx, cy, cz, 2.35, cy - 1.5, cy + 1.5, cloud);
+      obs.vx = (Math.random() > 0.5 ? 1 : -1) * (1.1 + Math.random() * 1.4);
+      obs.vz = (Math.random() - 0.5) * 1.2;
+      obs.baseY = cy;
+      obs.phase = Math.random() * Math.PI * 2;
+    });
+
+    const birdCount = this.isDailyMode && this.dailyModifier.id === 'aandhi_toofan' ? 22 : 16;
+    const birdSpots = this.generateStratifiedPositions(birdCount, 18);
+    birdSpots.forEach((p, i) => {
+      let bx = p.x;
+      let bz = p.z;
+      if (Math.hypot(bx, bz - 10) < 18) bz -= 20;
+      const by = 6.8 + (i % 5) * 1.55;
+      const bird = createFlyingBird();
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 7.5 + Math.random() * 4.5;
+      const vx = Math.sin(ang) * spd;
+      const vz = Math.cos(ang) * spd;
+      bird.position.set(bx, by, bz);
+      bird.rotation.y = Math.atan2(vx, vz);
+      this.scene.add(bird);
+      const obs = this.registerObstacle('bird', bx, by, bz, 1.45, by - 1.35, by + 1.35, bird);
+      obs.vx = vx;
+      obs.vz = vz;
+      obs.baseY = by;
+      obs.phase = Math.random() * Math.PI * 2;
+    });
   }
 
   private initPlayer() {
@@ -817,10 +1092,12 @@ export class GameWorld {
     });
 
     const weapons: Array<'chappal' | 'laathi' | 'jhaadu'> = ['chappal', 'laathi', 'jhaadu'];
+    const vipCount = this.isDailyMode && this.dailyModifier.id === 'vip_baraat' ? 8 : 4;
+    const speedFactor = this.isDailyMode && this.dailyModifier.id === 'mirchi_turbo' ? 1.35 : 1.0;
 
     for (let i = 0; i < humanCount; i++) {
       const pos = spots[i];
-      const isVip = i < 4;
+      const isVip = i < vipCount;
       const gender: 'male' | 'female' = i % 3 === 0 ? 'female' : 'male';
       const isFemale = gender === 'female';
       const kurtaHex = isVip ? 0xf59e0b : KURTA_COLORS[i % KURTA_COLORS.length];
@@ -848,7 +1125,7 @@ export class GameWorld {
         hp: isVip ? 150 : 90,
         maxHp: isVip ? 150 : 90,
         scoreValue: isVip ? 450 : 120,
-        speed: isVip ? 2.8 : 2.0 + Math.random() * 1.1,
+        speed: (isVip ? 2.8 : 2.0 + Math.random() * 1.1) * speedFactor,
         isAngry: false,
         angryTimer: 0,
         dialogue: '',
@@ -943,7 +1220,8 @@ export class GameWorld {
     this.goldenSamosas = [];
     this.samosaMeshes.clear();
 
-    const lpgSpots = this.generateStratifiedPositions(10, 18);
+    const lpgCount = this.isDailyMode && this.dailyModifier.id === 'cylinder_fiesta' ? 20 : 10;
+    const lpgSpots = this.generateStratifiedPositions(lpgCount, 16);
     lpgSpots.forEach((p, i) => {
       const id = `lpg-${i}`;
       const mesh = createLPGCylinder();
@@ -953,15 +1231,20 @@ export class GameWorld {
       this.lpgMeshes.set(id, mesh);
     });
 
-    const samosaSpots = this.generateStratifiedPositions(8, 16);
+    const samosaCount = this.isDailyMode && this.dailyModifier.id === 'vip_baraat' ? 22 : 18;
+    const samosaSpots = this.generateStratifiedPositions(samosaCount, 13);
     samosaSpots.forEach((p, i) => {
       const id = `sam-${i}`;
       const mesh = createGoldenSamosa();
-      mesh.position.set(p.x, 6.8 + (i % 3) * 1.4, p.z);
+      const sy = 7.2 + (i % 3) * 1.2;
+      mesh.position.set(p.x, sy, p.z);
       this.scene.add(mesh);
       this.goldenSamosas.push({
-        id, x: p.x, y: 6.8 + (i % 3) * 1.4, z: p.z,
-        bobOffset: Math.random() * Math.PI * 2, active: true, respawnTimer: 0,
+        id, x: p.x, y: sy, z: p.z,
+        bobOffset: Math.random() * Math.PI * 2,
+        active: true,
+        respawnTimer: 0,
+        relocateTimer: 22 + (i % 5) * 3,
       });
       this.samosaMeshes.set(id, mesh);
     });
@@ -1182,20 +1465,29 @@ export class GameWorld {
       this.reticleTimer = 0.45;
     }
 
-    this.targetHeading = Math.atan2(-(_targetVec.x - this.playerPos.x), -(_targetVec.z - this.playerPos.z));
     soundManager.playThrow(this.activeWeapon);
 
     const rapidMult = this.rapidTimer > 0 ? 1.35 : 1.0;
     const megaMult = this.megaTimer > 0 ? 2.4 : 1.0;
+    const throwId = this.throwIdCounter++;
+    const projCount = this.activeWeapon === 'triple' ? 3 : 1;
+    this.throwTrackers.set(throwId, {
+      remaining: projCount,
+      anyHit: false,
+      isBomb: false,
+      isAutoStorm: false,
+      x: _targetVec.x,
+      z: _targetVec.z,
+    });
 
     if (this.activeWeapon === 'hawai') {
-      this.launchProjectileToTarget('hawai', _targetVec, 42 * rapidMult, 48 * megaMult, 1.35 * (this.megaTimer > 0 ? 2.1 : 1));
+      this.launchProjectileToTarget('hawai', _targetVec, 42 * rapidMult, 48 * megaMult, 1.35 * (this.megaTimer > 0 ? 2.1 : 1), false, throwId);
     } else if (this.activeWeapon === 'rocket') {
-      this.launchProjectileToTarget('rocket', _targetVec, 54 * rapidMult, 95 * megaMult, 1.5 * (this.megaTimer > 0 ? 2.0 : 1));
+      this.launchProjectileToTarget('rocket', _targetVec, 54 * rapidMult, 95 * megaMult, 1.5 * (this.megaTimer > 0 ? 2.0 : 1), false, throwId);
     } else {
-      this.launchProjectileToTarget('triple', _targetVec, 42 * rapidMult, 48 * megaMult, 1.05 * (this.megaTimer > 0 ? 2.0 : 1));
-      this.launchProjectileToTarget('triple', _targetVec.clone().add(new THREE.Vector3(-3.0, 0, 0)), 42 * rapidMult, 48 * megaMult, 1.05);
-      this.launchProjectileToTarget('triple', _targetVec.clone().add(new THREE.Vector3(3.0, 0, 0)), 42 * rapidMult, 48 * megaMult, 1.05);
+      this.launchProjectileToTarget('triple', _targetVec, 42 * rapidMult, 48 * megaMult, 1.05 * (this.megaTimer > 0 ? 2.0 : 1), false, throwId);
+      this.launchProjectileToTarget('triple', _targetVec.clone().add(new THREE.Vector3(-3.0, 0, 0)), 42 * rapidMult, 48 * megaMult, 1.05, false, throwId);
+      this.launchProjectileToTarget('triple', _targetVec.clone().add(new THREE.Vector3(3.0, 0, 0)), 42 * rapidMult, 48 * megaMult, 1.05, false, throwId);
     }
   }
 
@@ -1208,7 +1500,16 @@ export class GameWorld {
     soundManager.playThrow(this.activeWeapon);
     const rapidMult = this.rapidTimer > 0 ? 1.35 : 1.0;
     const megaMult = this.megaTimer > 0 ? 2.4 : 1.0;
-    this.launchProjectileToTarget(this.activeWeapon, _targetVec, 42 * rapidMult, 48 * megaMult, 1.3 * (this.megaTimer > 0 ? 2.1 : 1));
+    const throwId = this.throwIdCounter++;
+    this.throwTrackers.set(throwId, {
+      remaining: 1,
+      anyHit: false,
+      isBomb: false,
+      isAutoStorm: false,
+      x: _targetVec.x,
+      z: _targetVec.z,
+    });
+    this.launchProjectileToTarget(this.activeWeapon, _targetVec, 42 * rapidMult, 48 * megaMult, 1.3 * (this.megaTimer > 0 ? 2.1 : 1), false, throwId);
   }
 
   public throwBomb() {
@@ -1219,7 +1520,16 @@ export class GameWorld {
     _forward.negate();
     _targetVec.copy(this.playerPos).addScaledVector(_forward, 24);
     _targetVec.y = 0.2;
-    this.launchProjectileToTarget('bomb', _targetVec, 28, 220, 2.3);
+    const throwId = this.throwIdCounter++;
+    this.throwTrackers.set(throwId, {
+      remaining: 1,
+      anyHit: true,
+      isBomb: true,
+      isAutoStorm: false,
+      x: _targetVec.x,
+      z: _targetVec.z,
+    });
+    this.launchProjectileToTarget('bomb', _targetVec, 28, 220, 2.3, false, throwId);
     this.onToast?.('💣 MASALA BOMB LAUNCHED!', true);
   }
 
@@ -1229,7 +1539,8 @@ export class GameWorld {
     speed: number = 40,
     damage: number = 45,
     radius: number = 1.25,
-    isAutoStorm: boolean = false
+    isAutoStorm: boolean = false,
+    throwId?: number
   ) {
     const id = this.projectileIdCounter++;
     const dx = target.x - this.playerPos.x;
@@ -1240,15 +1551,15 @@ export class GameWorld {
     const gravity = (this.isZeroGravity ? 3.5 : 9.8) * (type === 'rocket' ? 0.2 : 0.6);
 
     const proj: ChappalProjectile = {
-      id, type,
+      id, throwId, type,
       x: this.playerPos.x, y: this.playerPos.y + 0.2, z: this.playerPos.z,
       vx: dx / flightTime,
       vy: dy / flightTime + 0.5 * gravity * flightTime,
       vz: dz / flightTime,
       rotX: 0, rotY: this.playerRot.y, rotZ: 0,
       spinSpeed: type === 'rocket' ? 22 : 30,
-      life: 0, maxLife: flightTime + 0.55,
-      damage, radius, isPlayer: true, isAutoStorm,
+      life: 0, maxLife: flightTime + 0.75,
+      damage, radius, isPlayer: true, isAutoStorm, bounces: 0,
     };
 
     const mesh = createChappalMesh(type);
@@ -1320,7 +1631,10 @@ export class GameWorld {
 
   public mashEscape() {
     if (!this.isBeaten) return;
-    this.escapeMeter = Math.min(100, this.escapeMeter + 18);
+    // Crowd slows down the fly/escape tap button: more attackers = slower escape progress!
+    const crowdScale = Math.max(0.28, 1 - Math.max(0, this.attackersCount - 4) * 0.032);
+    const stepGain = Math.max(3.0, 10.0 * crowdScale);
+    this.escapeMeter = Math.min(100, this.escapeMeter + stepGain);
     this.shakeIntensity = 0.22;
     soundManager.playDhol(false);
     this.spawnSparks(this.playerPos.x, this.playerPos.y + 1, this.playerPos.z, '#ffd166', 10);
@@ -1330,14 +1644,14 @@ export class GameWorld {
       this.escapeMeter = 0;
       this.attackersCount = 0;
       this.stats.mobEscapes++;
-      this.stats.score += 350;
+      const escPts = this.awardScore(350);
       this.shakeIntensity = 0.55;
       soundManager.playEscape();
       const escapePool = [56, 71, 9];
       soundManager.playMemeDialogueById(escapePool[Math.floor(Math.random() * escapePool.length)], { force: true });
 
-      this.playerVel.y = 24;
-      this.playerPos.y += 3.0;
+      this.playerVel.y = 14;
+      this.playerPos.y += 2.6;
 
       this.npcs.forEach((npc) => {
         const dx = npc.x - this.playerPos.x;
@@ -1352,7 +1666,7 @@ export class GameWorld {
       });
 
       this.spawnSparks(this.playerPos.x, this.playerPos.y, this.playerPos.z, '#06d6a0', 26);
-      this.addFloatingText('🚀 CHHU MANTAR! +350', this.playerPos.x, this.playerPos.y + 2.5, this.playerPos.z, '#06d6a0');
+      this.addFloatingText(`🚀 CHHU MANTAR! +${escPts}`, this.playerPos.x, this.playerPos.y + 2.5, this.playerPos.z, '#06d6a0');
       this.onToast?.('🚀 KUTAI SE BACH GAYE! SAB UDD GAYE!', false);
       this.onMobState?.(false, 0, 0);
       this.onStatsChange?.(this.stats);
@@ -1362,7 +1676,7 @@ export class GameWorld {
   }
 
   // -------------------------------------------------------------
-  // Main 60 FPS Render Loop (Includes 5:00 Match Countdown & Mela Rides!)
+  // Main 60 FPS Render Loop (5:00 Match, PUBG Blue Zone, Mela & Obstacles!)
   // -------------------------------------------------------------
   private tick() {
     if (this.isDestroyed) return;
@@ -1380,6 +1694,8 @@ export class GameWorld {
       }
     }
 
+    this.updateObstaclesAndHazards(dt);
+    this.updateBlueZone(dt);
     this.updatePlayer(dt);
     this.updateNPCs(dt);
     this.syncCrowdMatrices();
@@ -1430,8 +1746,17 @@ export class GameWorld {
     }
     if (this.melaBalloons.length > 0) {
       this.melaBalloons.forEach((b) => {
+        if (!b.active) {
+          b.respawnTimer -= dt;
+          if (b.respawnTimer <= 0) {
+            b.active = true;
+            b.mesh.visible = true;
+            b.mesh.position.set(b.baseX, b.baseY, b.baseZ);
+          }
+          return;
+        }
         b.phase += dt * b.speed;
-        b.mesh.position.y = b.baseY + Math.sin(b.phase) * 1.6;
+        b.mesh.position.y = b.baseY + Math.sin(b.phase) * 1.35;
         b.mesh.rotation.y += dt * 0.5;
       });
     }
@@ -1588,6 +1913,150 @@ export class GameWorld {
     }
   }
 
+  private updateObstaclesAndHazards(dt: number) {
+    const bound = MAP_BOUND - 10;
+    const tClock = performance.now() * 0.008;
+    for (let i = 0; i < this.obstacles.length; i++) {
+      const obs = this.obstacles[i];
+      if (!obs.mesh) continue;
+      if (obs.kind === 'cloud' || obs.kind === 'bird') {
+        obs.x += (obs.vx || 0) * dt;
+        obs.z += (obs.vz || 0) * dt;
+        if (obs.x > bound) obs.x = -bound;
+        else if (obs.x < -bound) obs.x = bound;
+        if (obs.z > bound) obs.z = -bound;
+        else if (obs.z < -bound) obs.z = bound;
+
+        const phase = obs.phase || 0;
+        const bob = obs.kind === 'bird' ? Math.sin(tClock * 0.7 + phase) * 0.55 : Math.sin(tClock * 0.2 + phase) * 0.3;
+        obs.y = (obs.baseY ?? obs.y) + bob;
+        obs.minY = obs.y - (obs.kind === 'bird' ? 1.35 : 1.5);
+        obs.maxY = obs.y + (obs.kind === 'bird' ? 1.35 : 1.5);
+        obs.mesh.position.set(obs.x, obs.y, obs.z);
+
+        if (obs.kind === 'bird') {
+          const flap = Math.sin(tClock * 2.2 + phase) * 0.65;
+          const wL = obs.mesh.getObjectByName('wingL');
+          const wR = obs.mesh.getObjectByName('wingR');
+          if (wL) wL.rotation.z = flap;
+          if (wR) wR.rotation.z = -flap;
+        }
+      }
+    }
+  }
+
+  private updateBlueZone(dt: number) {
+    if (!this.isPlaying || this.isLevelCleared) return;
+
+    const isFastZone = this.isDailyMode && this.dailyModifier.id === 'maha_kutai';
+    const isEndgame = this.stats.matchTimeLeft <= 150;
+    const dailyFactor = isFastZone ? 0.8 : 1.0;
+
+    // 5-Minute PUBG Blue Zone:
+    // Phases 1-2 (~first 2.5-3 min): Slow wait & gentle shrink so players roam freely
+    // Phases 3-5 (~final 2.5-3 min / matchTimeLeft <= 150s): Fast intense closing!
+    const phaseSpecs = [
+      { wait: Math.round(42 * dailyFactor), shrink: Math.round(45 * dailyFactor), nextR: 108, dmg: 1.4 },
+      { wait: Math.round(35 * dailyFactor), shrink: Math.round(42 * dailyFactor), nextR: 76, dmg: 2.4 },
+      { wait: Math.round(14 * dailyFactor), shrink: Math.round(22 * dailyFactor), nextR: 46, dmg: 5.0 },
+      { wait: Math.round(10 * dailyFactor), shrink: Math.round(18 * dailyFactor), nextR: 22, dmg: 8.5 },
+      { wait: Math.round(8 * dailyFactor), shrink: Math.round(14 * dailyFactor), nextR: 10, dmg: 12.5 },
+    ];
+    const spec = phaseSpecs[Math.min(phaseSpecs.length - 1, this.blueZonePhase - 1)];
+
+    // If match enters final half (< 2:30 left) while still in slow early zone, speed up transition!
+    if (isEndgame && this.blueZonePhase <= 2 && !this.blueZoneShrinking && this.blueZoneTimer > 12) {
+      this.blueZoneTimer = 10;
+      this.onToast?.('⚡ AAKHRI MINUTES! BLUE ZONE AB FAST SHRINK HOGA!', true);
+    }
+    const zoneTickDt = isEndgame && this.blueZonePhase <= 2 && this.blueZoneShrinking ? dt * 2.1 : dt;
+
+    if (!this.blueZoneShrinking) {
+      this.blueZoneTimer -= zoneTickDt;
+      if (this.blueZoneTimer <= 0) {
+        this.blueZoneShrinking = true;
+        this.blueStartX = this.blueCenterX;
+        this.blueStartZ = this.blueCenterZ;
+        this.blueStartRadius = this.blueRadius;
+        this.blueShrinkTotal = spec.shrink;
+        this.blueZoneTimer = spec.shrink;
+        this.onToast?.(
+          this.blueZonePhase >= 3
+            ? `⚡ FAST BLUE ZONE PHASE ${this.blueZonePhase}! Jaldi Safe Circle mein udo!`
+            : `🔵 BLUE ZONE PHASE ${this.blueZonePhase} DHEERE SHRINK HO RAHA HAI!`,
+          this.blueZonePhase >= 3
+        );
+        soundManager.playMemeDialogueById(62, { force: false, cooldownMs: 1600 });
+      }
+    } else {
+      this.blueZoneTimer -= zoneTickDt;
+      const progress = Math.min(1, Math.max(0, 1 - this.blueZoneTimer / Math.max(0.1, this.blueShrinkTotal)));
+      this.blueCenterX = THREE.MathUtils.lerp(this.blueStartX, this.safeCenterX, progress);
+      this.blueCenterZ = THREE.MathUtils.lerp(this.blueStartZ, this.safeCenterZ, progress);
+      this.blueRadius = THREE.MathUtils.lerp(this.blueStartRadius, this.safeRadius, progress);
+
+      if (this.blueZoneTimer <= 0) {
+        this.blueZoneShrinking = false;
+        if (this.blueZonePhase < 5) {
+          this.blueZonePhase++;
+          const nextSpec = phaseSpecs[this.blueZonePhase - 1];
+          this.blueZoneTimer = nextSpec.wait;
+          const maxShift = Math.max(5, (this.blueRadius - nextSpec.nextR) * 0.6);
+          const ang = Math.random() * Math.PI * 2;
+          this.safeCenterX = Math.max(-62, Math.min(62, this.blueCenterX + Math.cos(ang) * maxShift * 0.55));
+          this.safeCenterZ = Math.max(-62, Math.min(62, this.blueCenterZ + Math.sin(ang) * maxShift * 0.55));
+          this.safeRadius = nextSpec.nextR;
+        } else {
+          this.blueZoneTimer = 99;
+        }
+      }
+    }
+
+    if (this.blueZoneWallMesh) {
+      this.blueZoneWallMesh.position.set(this.blueCenterX, 29, this.blueCenterZ);
+      this.blueZoneWallMesh.scale.set(Math.max(1, this.blueRadius), 1, Math.max(1, this.blueRadius));
+    }
+    if (this.blueZoneRingMesh) {
+      this.blueZoneRingMesh.position.set(this.blueCenterX, 0.16, this.blueCenterZ);
+      this.blueZoneRingMesh.scale.set(Math.max(1, this.blueRadius), Math.max(1, this.blueRadius), 1);
+    }
+    if (this.safeZoneRingMesh) {
+      this.safeZoneRingMesh.position.set(this.safeCenterX, 0.19, this.safeCenterZ);
+      this.safeZoneRingMesh.scale.set(Math.max(1, this.safeRadius), Math.max(1, this.safeRadius), 1);
+    }
+
+    const dist = Math.hypot(this.playerPos.x - this.blueCenterX, this.playerPos.z - this.blueCenterZ);
+    const outside = dist > this.blueRadius;
+    if (outside !== this.outsideBlueZone) {
+      this.outsideBlueZone = outside;
+      this.onBlueZoneChange?.(outside);
+      if (outside) {
+        this.onToast?.('⚡ BLUE ZONE KE BAHAR HO! White Safe Circle mein aao!', true);
+      } else {
+        this.onToast?.('✅ Safe Zone ke andar aa gaye!');
+      }
+    }
+
+    this.stats.blueZonePhase = this.blueZonePhase;
+    this.stats.blueZoneTimer = Math.max(0, Math.ceil(this.blueZoneTimer));
+    this.stats.blueZoneShrinking = this.blueZoneShrinking;
+    this.stats.outsideBlueZone = outside;
+
+    if (outside) {
+      const dmgRate = spec.dmg;
+      this.playerHealth = Math.max(0, this.playerHealth - dmgRate * dt);
+      this.blueZoneDamageAccum += dt;
+      if (this.blueZoneDamageAccum >= 0.9) {
+        this.blueZoneDamageAccum = 0;
+        soundManager.playBlueZoneTick();
+        this.addFloatingText(`🔵 -${Math.round(dmgRate)} ZONE`, this.playerPos.x, this.playerPos.y + 1.8, this.playerPos.z, '#38bdf8');
+      }
+      if (this.playerHealth <= 0) {
+        this.triggerGameOver();
+      }
+    }
+  }
+
   private updatePlayer(dt: number) {
     if (this.bombCooldown > 0) this.bombCooldown = Math.max(0, this.bombCooldown - dt);
     if (this.rapidFireCd > 0) this.rapidFireCd = Math.max(0, this.rapidFireCd - dt);
@@ -1597,6 +2066,8 @@ export class GameWorld {
     if (this.rapidTimer > 0) this.rapidTimer = Math.max(0, this.rapidTimer - dt);
     if (this.feverTimer > 0) this.feverTimer = Math.max(0, this.feverTimer - dt);
     if (this.speedBoostTimer > 0) this.speedBoostTimer = Math.max(0, this.speedBoostTimer - dt);
+    if (this.obstacleHitCooldown > 0) this.obstacleHitCooldown = Math.max(0, this.obstacleHitCooldown - dt);
+    if (this.spawnGraceTimer > 0) this.spawnGraceTimer = Math.max(0, this.spawnGraceTimer - dt);
 
     // Sync primary active power display for HUD
     if (this.stormTimer > 0) {
@@ -1654,7 +2125,11 @@ export class GameWorld {
       });
       this.attackersCount = Math.max(1, closeAttackers);
 
-      // Escalating Harder Kutai per Level: Lvl1(-5/0.58s) -> Lvl5(-16/0.24s)
+      // Gentle crowd resistance decay while getting mob-beaten (more crowd = harder escape)
+      const resistanceDecay = 1.8 + Math.min(4.5, this.attackersCount * 0.14);
+      this.escapeMeter = Math.max(0, this.escapeMeter - dt * resistanceDecay);
+
+      // Escalating Harder Kutai per Level (+4 extra on Maha Kutai Daily Modifier)
       const kutaiInterval = this.levelConfig.kutaiInterval;
       if (this.beatTimer >= kutaiInterval) {
         this.beatTimer = 0;
@@ -1662,7 +2137,8 @@ export class GameWorld {
         soundManager.playMobBeat(isDark);
         this.shakeIntensity = Math.max(this.shakeIntensity, isDark ? 0.36 : 0.22);
 
-        const dmg = this.levelConfig.kutaiDmg + (isDark ? 2 : 0);
+        const dailyExtra = this.isDailyMode && this.dailyModifier.id === 'maha_kutai' ? 4 : 0;
+        const dmg = this.levelConfig.kutaiDmg + dailyExtra + (isDark ? 2 : 0);
         this.playerHealth = Math.max(0, this.playerHealth - dmg);
         this.spawnSparks(this.playerPos.x, this.playerPos.y + 0.6, this.playerPos.z, isDark ? '#ff0055' : '#ff6b35', 6);
         this.onMobState?.(true, this.escapeMeter, this.attackersCount);
@@ -1700,7 +2176,7 @@ export class GameWorld {
     }
     let inputX = 0, inputZ = 0, hasInput = false;
     const joyDist = Math.hypot(this.touchMove.x, this.touchMove.y);
-    if (joyDist > 0.08) {
+    if (joyDist > 0.02) {
       inputX = this.touchMove.x;
       inputZ = this.touchMove.y;
       hasInput = true;
@@ -1715,40 +2191,49 @@ export class GameWorld {
       }
     }
 
-    const damping = this.isSlipperyFlood ? 2.2 : 8.5;
+    // Direct world-space joystick / WASD flight & 360° turning (like before!)
+    const damping = this.isSlipperyFlood ? 1.9 : 5.6;
     const boostMult =
-      (this.isBoosting ? 1.5 : 1.0) *
-      (this.speedBoostTimer > 0 ? 1.45 : 1.0) *
-      (this.rapidTimer > 0 ? 1.25 : 1.0);
+      (this.isBoosting ? 1.18 : 1.0) *
+      (this.speedBoostTimer > 0 ? 1.25 : 1.0) *
+      (this.rapidTimer > 0 ? 1.18 : 1.0);
     const maxSpd = this.playerSpeed * boostMult;
 
     if (hasInput && !this.isSurpriseTumbling) {
       this.playerVel.x = THREE.MathUtils.damp(this.playerVel.x, inputX * maxSpd + this.windVec.x, damping, dt);
       this.playerVel.z = THREE.MathUtils.damp(this.playerVel.z, inputZ * maxSpd + this.windVec.y, damping, dt);
       this.targetHeading = Math.atan2(-inputX, -inputZ);
-      this.playerRot.y = THREE.MathUtils.damp(this.playerRot.y, this.targetHeading, 9, dt);
-      this.playerRot.z = THREE.MathUtils.damp(this.playerRot.z, -inputX * 0.3, 8, dt);
-      this.playerRot.x = THREE.MathUtils.damp(this.playerRot.x, inputZ * 0.2, 8, dt);
+      this.playerRot.z = THREE.MathUtils.damp(this.playerRot.z, -inputX * 0.28, 7, dt);
+      this.playerRot.x = THREE.MathUtils.damp(this.playerRot.x, inputZ * 0.2, 7, dt);
     } else if (!this.isSurpriseTumbling) {
-      this.playerVel.x = THREE.MathUtils.damp(this.playerVel.x, this.windVec.x * 0.6, damping, dt);
-      this.playerVel.z = THREE.MathUtils.damp(this.playerVel.z, this.windVec.y * 0.6, damping, dt);
-      this.playerRot.z = THREE.MathUtils.damp(this.playerRot.z, 0, 6, dt);
-      this.playerRot.x = THREE.MathUtils.damp(this.playerRot.x, 0, 6, dt);
+      this.playerVel.x = THREE.MathUtils.damp(this.playerVel.x, this.windVec.x * 0.55, damping * 0.85, dt);
+      this.playerVel.z = THREE.MathUtils.damp(this.playerVel.z, this.windVec.y * 0.55, damping * 0.85, dt);
+      this.playerRot.z = THREE.MathUtils.damp(this.playerRot.z, 0, 5.5, dt);
+      this.playerRot.x = THREE.MathUtils.damp(this.playerRot.x, 0, 5.5, dt);
       this.idleHoverTime += dt * 3;
     }
 
-    const cruiseAlt = this.isZeroGravity ? 15.5 : 8.5;
+    // Smooth shortest-angle turn toward joystick/WASD heading
+    let yawDiff = this.targetHeading - this.playerRot.y;
+    while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+    while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+    this.playerRot.y += yawDiff * Math.min(1, dt * 8.5);
+
+    const isMoonGrav = this.isZeroGravity || (this.isDailyMode && this.dailyModifier.id === 'moon_gravity');
+    const cruiseAlt = isMoonGrav ? 13.5 : 8.5;
     if (this.isSurpriseTumbling) {
-      this.playerVel.y = -15.5;
+      this.playerVel.y -= 28 * dt;
+      this.playerVel.y = Math.max(-18, this.playerVel.y);
       this.playerRot.z += 13 * dt;
       this.playerRot.x += 7 * dt;
       this.spawnSparks(this.playerPos.x, this.playerPos.y, this.playerPos.z, '#ff4500', 2);
     } else if (this.isBoosting || this.keys['ShiftLeft']) {
-      this.playerVel.y = THREE.MathUtils.damp(this.playerVel.y, this.isZeroGravity ? 14 : 9, 4, dt);
+      // Slower vertical lift physics
+      this.playerVel.y = THREE.MathUtils.damp(this.playerVel.y, isMoonGrav ? 5.6 : 4.2, 2.2, dt);
     } else if (this.playerPos.y > cruiseAlt + 0.4) {
-      this.playerVel.y = THREE.MathUtils.damp(this.playerVel.y, this.isZeroGravity ? -1.2 : -2.5, 2.5, dt);
+      this.playerVel.y = THREE.MathUtils.damp(this.playerVel.y, isMoonGrav ? -1.0 : -2.2, 2.2, dt);
     } else if (this.playerPos.y < cruiseAlt - 0.4) {
-      this.playerVel.y = THREE.MathUtils.damp(this.playerVel.y, 3.0, 3.0, dt);
+      this.playerVel.y = THREE.MathUtils.damp(this.playerVel.y, 2.6, 2.5, dt);
     } else {
       this.playerVel.y = THREE.MathUtils.damp(this.playerVel.y, 0, 5, dt);
     }
@@ -1757,14 +2242,70 @@ export class GameWorld {
     this.playerPos.y += this.playerVel.y * dt;
     this.playerPos.z += this.playerVel.z * dt;
 
+    // Obstacle Collisions: Trees (Ped), Houses (Ghar), Clouds (Badal), Flying Birds -> -40 HP!
+    if (
+      this.isPlaying &&
+      !this.isLevelCleared &&
+      !this.isSurpriseTumbling &&
+      this.obstacleHitCooldown <= 0 &&
+      this.spawnGraceTimer <= 0
+    ) {
+      for (let i = 0; i < this.obstacles.length; i++) {
+        const obs = this.obstacles[i];
+        if (this.playerPos.y < obs.minY - 0.6 || this.playerPos.y > obs.maxY + 0.6) continue;
+        const dx = this.playerPos.x - obs.x;
+        const dz = this.playerPos.z - obs.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist < obs.radiusXZ + 1.15) {
+          this.obstacleHitCooldown = 1.8;
+          const nx = dist > 0.01 ? dx / dist : 1;
+          const nz = dist > 0.01 ? dz / dist : 0;
+          this.playerPos.x = obs.x + nx * (obs.radiusXZ + 2.2);
+          this.playerPos.z = obs.z + nz * (obs.radiusXZ + 2.2);
+          this.playerVel.x = nx * 15;
+          this.playerVel.z = nz * 15;
+          this.shakeIntensity = 0.55;
+
+          if (this.shieldTimer > 0) {
+            this.shieldTimer = 0;
+            soundManager.playEscape();
+            this.spawnSparks(this.playerPos.x, this.playerPos.y, this.playerPos.z, '#38bdf8', 20);
+            this.onToast?.('🛡️ STEEL KAVACH NE TAKKAR SE BACHA LIYA!');
+          } else {
+            this.playerHealth = Math.max(0, this.playerHealth - 25);
+            soundManager.playObstacleCrash();
+            soundManager.playMemeSound('bonk', { cooldownMs: 900 });
+            soundManager.playMemeDialogueById(Math.random() > 0.5 ? 5 : 66, { force: false, cooldownMs: 1100 });
+            this.spawnSparks(this.playerPos.x, this.playerPos.y, this.playerPos.z, '#ff3b30', 22);
+            const msg =
+              obs.kind === 'tree'
+                ? '🌳 PED SE TAKKAR! -25 HP! Samosa khao!'
+                : obs.kind === 'house'
+                ? '🏠 GHAR SE TAKKAR! -25 HP! Samosa khao!'
+                : obs.kind === 'cloud'
+                ? '☁️ BADAL SE TAKKAR! -25 HP! Samosa khao!'
+                : '🦅 BIRD SE TAKKAR! -25 HP! Samosa khao!';
+            this.addFloatingText('💥 -25 HP!', this.playerPos.x, this.playerPos.y + 1.8, this.playerPos.z, '#ff3b30');
+            this.onToast?.(msg, true);
+            this.onStatsChange?.({ ...this.stats });
+            if (this.playerHealth <= 0) {
+              this.triggerGameOver();
+              return;
+            }
+          }
+          break;
+        }
+      }
+    }
+
     const playBound = MAP_BOUND - 4;
     if (Math.abs(this.playerPos.x) > playBound) {
       this.playerPos.x = Math.sign(this.playerPos.x) * playBound;
-      this.playerVel.x = 0;
+      this.playerVel.x *= -0.45;
     }
     if (Math.abs(this.playerPos.z) > playBound) {
       this.playerPos.z = Math.sign(this.playerPos.z) * playBound;
-      this.playerVel.z = 0;
+      this.playerVel.z *= -0.45;
     }
 
     if (this.playerPos.y <= 1.2) {
@@ -1827,7 +2368,7 @@ export class GameWorld {
     } else if (type === 'heal') {
       this.playerHealth = Math.min(this.maxHealth, this.playerHealth + 35);
       this.megaTimer = Math.max(this.megaTimer, 5);
-      this.stats.score += 250;
+      this.awardScore(250);
       this.onStatsChange?.(this.stats);
     }
   }
@@ -1870,18 +2411,65 @@ export class GameWorld {
       }
     });
 
+    const safeSpot = () => {
+      const bound = MAP_BOUND - 14;
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const rx = (Math.random() * 2 - 1) * bound;
+        const rz = (Math.random() * 2 - 1) * bound;
+        if (Math.hypot(rx - this.playerPos.x, rz - this.playerPos.z) > 16) {
+          return { x: rx, z: rz };
+        }
+      }
+      return { x: (Math.random() * 2 - 1) * bound, z: (Math.random() * 2 - 1) * bound };
+    };
+
     this.goldenSamosas.forEach((s) => {
       const mesh = this.samosaMeshes.get(s.id);
       if (!mesh) return;
       if (!s.active) {
         s.respawnTimer -= dt;
-        if (s.respawnTimer <= 0) { s.active = true; mesh.visible = true; }
+        if (s.respawnTimer <= 0) {
+          const spot = safeSpot();
+          s.x = spot.x;
+          s.z = spot.z;
+          s.y = 7.2 + Math.random() * 2.4;
+          s.relocateTimer = 30;
+          s.active = true;
+          mesh.position.set(s.x, s.y, s.z);
+          mesh.visible = true;
+        }
         return;
       }
+
+      // Relocate Samosa after 30 seconds at one spot so players hunt for it!
+      s.relocateTimer -= dt;
+      if (s.relocateTimer <= 0) {
+        this.spawnSparks(s.x, s.y, s.z, '#fde047', 10);
+        const spot = safeSpot();
+        s.x = spot.x;
+        s.z = spot.z;
+        s.y = 7.2 + Math.random() * 2.4;
+        s.relocateTimer = 30;
+        mesh.position.set(s.x, s.y, s.z);
+        this.spawnSparks(s.x, s.y, s.z, '#facc15', 10);
+      }
+
+      // Gentle magnetic physics pull when glider flies close
+      const dx = this.playerPos.x - s.x;
+      const dz = this.playerPos.z - s.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist > 0.1 && dist < 7.2 && Math.abs(this.playerPos.y - s.y) < 5.0) {
+        const pull = (1 - dist / 7.2) * 11 * dt;
+        s.x += (dx / dist) * pull;
+        s.z += (dz / dist) * pull;
+        mesh.position.x = s.x;
+        mesh.position.z = s.z;
+      }
+
       s.bobOffset += dt * 3.5;
       mesh.position.y = s.y + Math.sin(s.bobOffset) * 0.4;
       mesh.rotation.y += dt * 2.6;
-      if (Math.hypot(s.x - this.playerPos.x, s.z - this.playerPos.z) < 3.8 && Math.abs(mesh.position.y - this.playerPos.y) < 4.0) {
+      if (Math.hypot(s.x - this.playerPos.x, s.z - this.playerPos.z) < 4.5 && Math.abs(mesh.position.y - this.playerPos.y) < 4.3) {
         this.collectSamosa(s, mesh);
       }
     });
@@ -1900,15 +2488,16 @@ export class GameWorld {
 
   private collectSamosa(s: GoldenSamosaEntity, mesh: THREE.Group) {
     s.active = false;
-    s.respawnTimer = 16;
+    s.respawnTimer = 10;
+    s.relocateTimer = 30;
     mesh.visible = false;
-    this.stats.score += 300;
-    this.playerHealth = Math.min(this.maxHealth, this.playerHealth + 25);
+    const pts = this.awardScore(300);
+    this.playerHealth = Math.min(this.maxHealth, this.playerHealth + 35);
     soundManager.playPowerUp();
     soundManager.playMemeSound('mauj', { cooldownMs: 1400 });
     this.spawnSparks(s.x, s.y, s.z, '#fde047', 22);
-    this.addFloatingText('🥟 GOLDEN SAMOSA! +300', s.x, s.y + 1.5, s.z, '#fde047');
-    this.onToast?.('🥟 GOLDEN SAMOSA! +300 Score & +25 HP!', false);
+    this.addFloatingText(`🥟 GOLDEN SAMOSA! +35 HP +${pts}`, s.x, s.y + 1.5, s.z, '#fde047');
+    this.onToast?.(`🥟 GOLDEN SAMOSA CLAIMED! +35 HP & +${pts} Score!`, false);
     this.onStatsChange?.(this.stats);
   }
 
@@ -1917,6 +2506,22 @@ export class GameWorld {
   // -------------------------------------------------------------
   private updateNPCs(dt: number) {
     const npcBound = MAP_BOUND - 5;
+
+    // Fast O(N) spatial cell hashing for crowd separation physics (handles 500+ crowd at 60fps!)
+    const cellMap = new Map<number, number[]>();
+    for (let i = 0; i < this.npcs.length; i++) {
+      const n = this.npcs[i];
+      const gx = Math.floor(n.x / 3.2);
+      const gz = Math.floor(n.z / 3.2);
+      const key = ((gx + 256) << 10) | (gz + 256);
+      const bucket = cellMap.get(key);
+      if (bucket) {
+        if (bucket.length < 4) bucket.push(i);
+      } else {
+        cellMap.set(key, [i]);
+      }
+    }
+
     for (let i = 0; i < this.npcs.length; i++) {
       const npc = this.npcs[i];
 
@@ -1947,26 +2552,55 @@ export class GameWorld {
           const spd = npc.type === 'auto' ? 10 : npc.type === 'tommy' ? 13 : 11;
           npc.vx = (dx / dist) * spd;
           npc.vz = (dz / dist) * spd;
-          npc.y = 0;
         } else {
           npc.vx *= 0.85;
           npc.vz *= 0.85;
-          npc.y = Math.abs(Math.sin(npc.walkCycle * 1.4)) * 0.52;
+          if ((npc.vy ?? 0) <= 0.1) npc.y = Math.abs(Math.sin(npc.walkCycle * 1.4)) * 0.52;
         }
       } else if (npc.isAngry) {
         const dx = this.playerPos.x - npc.x;
         const dz = this.playerPos.z - npc.z;
         const ang = Math.atan2(dx, dz);
         npc.targetRotY = ang;
-        npc.vx = Math.sin(ang) * (npc.speed * 1.9);
-        npc.vz = Math.cos(ang) * (npc.speed * 1.9);
-        npc.y = 0;
+        npc.vx += (Math.sin(ang) * (npc.speed * 1.9) - npc.vx) * 4.5 * dt;
+        npc.vz += (Math.cos(ang) * (npc.speed * 1.9) - npc.vz) * 4.5 * dt;
       } else {
         if (Math.random() < 0.012) npc.targetRotY = Math.random() * Math.PI * 2;
         const moveSpd = npc.type === 'auto' ? npc.speed : npc.speed * 0.7;
         npc.vx += (Math.sin(npc.targetRotY) * moveSpd - npc.vx) * 2.5 * dt;
         npc.vz += (Math.cos(npc.targetRotY) * moveSpd - npc.vz) * 2.5 * dt;
-        npc.y = 0;
+      }
+
+      // Vertical knockback hop physics with gravity
+      if ((npc.vy ?? 0) !== 0 || npc.y > 0.01) {
+        npc.vy = (npc.vy ?? 0) - 22 * dt;
+        npc.y += npc.vy * dt;
+        if (npc.y <= 0) {
+          npc.y = 0;
+          npc.vy = 0;
+        }
+      }
+
+      // Crowd separation physics from local spatial cell
+      const gx = Math.floor(npc.x / 3.2);
+      const gz = Math.floor(npc.z / 3.2);
+      const bucket = cellMap.get(((gx + 256) << 10) | (gz + 256));
+      if (bucket && bucket.length > 1) {
+        const minSep = npc.type === 'auto' ? 2.6 : 1.35;
+        for (let b = 0; b < bucket.length; b++) {
+          const j = bucket[b];
+          if (j === i) continue;
+          const other = this.npcs[j];
+          const sdx = npc.x - other.x;
+          const sdz = npc.z - other.z;
+          const sdSq = sdx * sdx + sdz * sdz;
+          if (sdSq > 0.001 && sdSq < minSep * minSep) {
+            const sd = Math.sqrt(sdSq);
+            const push = (minSep - sd) * 8 * dt;
+            npc.x += (sdx / sd) * push;
+            npc.z += (sdz / sd) * push;
+          }
+        }
       }
 
       // Smooth heading interpolation
@@ -1977,8 +2611,16 @@ export class GameWorld {
 
       npc.x += npc.vx * dt;
       npc.z += npc.vz * dt;
-      if (Math.abs(npc.x) > npcBound) { npc.x = Math.sign(npc.x) * npcBound; npc.targetRotY += Math.PI; }
-      if (Math.abs(npc.z) > npcBound) { npc.z = Math.sign(npc.z) * npcBound; npc.targetRotY += Math.PI; }
+      if (Math.abs(npc.x) > npcBound) {
+        npc.x = Math.sign(npc.x) * npcBound;
+        npc.vx *= -0.6;
+        npc.targetRotY += Math.PI;
+      }
+      if (Math.abs(npc.z) > npcBound) {
+        npc.z = Math.sign(npc.z) * npcBound;
+        npc.vz *= -0.6;
+        npc.targetRotY += Math.PI;
+      }
 
       npc.walkCycle += dt * (this.isBeaten && npc.isAngry ? 16 : npc.isAngry ? 10 : 5);
 
@@ -2002,7 +2644,11 @@ export class GameWorld {
       const mesh = this.projMeshes.get(p.id);
 
       p.life += dt;
-      p.vy -= 9.8 * dt * (p.type === 'rocket' ? 0.2 : 0.6);
+      const gAccel = (this.isZeroGravity ? 3.4 : 9.8) * (p.type === 'rocket' ? 0.22 : 0.72);
+      p.vy -= gAccel * dt;
+      // Subtle aerodynamic drag + wind drift physics
+      p.vx = p.vx * (1 - 0.1 * dt) + this.windVec.x * 0.15 * dt;
+      p.vz = p.vz * (1 - 0.1 * dt) + this.windVec.y * 0.15 * dt;
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       p.z += p.vz * dt;
@@ -2027,7 +2673,7 @@ export class GameWorld {
       // Check Golden Samosa hit
       let hitCollectible = false;
       for (const s of this.goldenSamosas) {
-        if (s.active && Math.hypot(p.x - s.x, p.z - s.z) < 2.4 + p.radius && Math.abs(p.y - s.y) < 3.0) {
+        if (s.active && Math.hypot(p.x - s.x, p.z - s.z) < 2.6 + p.radius && Math.abs(p.y - s.y) < 3.2) {
           const m = this.samosaMeshes.get(s.id);
           if (m) this.collectSamosa(s, m);
           hitCollectible = true;
@@ -2043,6 +2689,34 @@ export class GameWorld {
         }
       }
 
+      // Check Floating Mela Balloon Pop!
+      if (this.mode === 'mela' && this.melaBalloons.length > 0) {
+        for (const b of this.melaBalloons) {
+          if (!b.active) continue;
+          const bx = b.mesh.position.x;
+          const by = b.mesh.position.y;
+          const bz = b.mesh.position.z;
+          if (Math.hypot(p.x - bx, p.z - bz) < 2.1 + p.radius && Math.abs(p.y - by) < 2.4) {
+            b.active = false;
+            b.respawnTimer = 16;
+            b.mesh.visible = false;
+            hitCollectible = true;
+            soundManager.playBalloonPop();
+            const hex = `#${b.colorHex.toString(16).padStart(6, '0')}`;
+            this.spawnSparks(bx, by, bz, hex, 14);
+            this.spawnSparks(bx, by, bz, '#fde047', 8);
+            this.stats.combo++;
+            this.stats.comboTimer = 4.0;
+            this.stats.comboMultiplier = Math.min(8, 1 + Math.floor(this.stats.combo / 2));
+            const feverMult = this.feverTimer > 0 ? 2 : 1;
+            const pts = this.awardScore(180 * this.stats.comboMultiplier * feverMult);
+            this.addFloatingText(`🎈 POP! +${pts}`, bx, by + 1.4, bz, '#fde047');
+            this.onToast?.(`🎈 GUBBARA PHOD DIYA! +${pts}`, false);
+            this.onStatsChange?.({ ...this.stats });
+          }
+        }
+      }
+
       let hasHit = hitLpg;
       if (!hasHit) {
         for (let k = 0; k < this.npcs.length; k++) {
@@ -2055,21 +2729,68 @@ export class GameWorld {
         }
       }
 
+      // Ground bounce physics for Hawai / Triple chappals before coming to rest
+      if (!hasHit && p.y <= 0.16 && p.type !== 'bomb' && p.type !== 'rocket' && (p.bounces ?? 0) < 1 && Math.abs(p.vy) > 2.2) {
+        p.y = 0.2;
+        p.vy = Math.abs(p.vy) * 0.44;
+        p.vx *= 0.65;
+        p.vz *= 0.65;
+        p.bounces = (p.bounces ?? 0) + 1;
+        this.spawnSparks(p.x, 0.2, p.z, '#ffd166', 4);
+        continue;
+      }
+
       if (hasHit || p.y <= 0.1 || p.life >= p.maxLife) {
-        if (p.type === 'bomb') {
-          this.explodeBomb(p.x, p.y, p.z);
-        } else {
-          if (!hitLpg) {
-            this.spawnSparks(p.x, Math.max(0.2, p.y), p.z, p.type === 'rocket' ? '#f97316' : '#60a5fa', 6);
-          }
-          // Miss hone par System funny meme bolega!
-          if (!hasHit && !hitCollectible && !p.isAutoStorm) {
-            const missDlg = soundManager.playMissSystemDialogue();
-            if (missDlg) {
-              this.addFloatingText(`🤖 ${missDlg.text}`, p.x, 1.9, p.z, '#38bdf8');
-              this.onToast?.(`🤖 SYSTEM: "${missDlg.text}"`, false);
+        if (p.throwId !== undefined) {
+          const tracker = this.throwTrackers.get(p.throwId);
+          if (tracker) {
+            if (hasHit || hitCollectible) tracker.anyHit = true;
+            tracker.remaining--;
+            if (tracker.remaining <= 0) {
+              this.throwTrackers.delete(p.throwId);
+              if (
+                !tracker.anyHit &&
+                !tracker.isBomb &&
+                !tracker.isAutoStorm &&
+                this.isPlaying &&
+                !this.isLevelCleared
+              ) {
+                this.stats.wastedChappals++;
+                const missDlg = soundManager.playMissSystemDialogue();
+                if (missDlg) {
+                  this.addFloatingText(`🤖 ${missDlg.text}`, p.x, 1.9, p.z, '#38bdf8');
+                  this.onToast?.(`🤖 SYSTEM: "${missDlg.text}"`, false);
+                }
+                if (this.stats.wastedChappals > 10) {
+                  this.playerHealth = Math.max(0, this.playerHealth - 5);
+                  soundManager.playMobBeat(false);
+                  this.addFloatingText('🩴 WASTE! -5 HP', p.x, 2.5, p.z, '#ff3b30');
+                  this.onToast?.(
+                    `🩴 CHAPPAL WASTE (${this.stats.wastedChappals}/10+): -5 HP!`,
+                    true
+                  );
+                  if (this.playerHealth <= 0) {
+                    if (mesh) { this.scene.remove(mesh); this.projMeshes.delete(p.id); }
+                    this.projectiles.splice(i, 1);
+                    this.triggerGameOver();
+                    return;
+                  }
+                } else if (this.stats.wastedChappals >= 7) {
+                  this.onToast?.(
+                    `⚠️ Sambhal ke! ${this.stats.wastedChappals}/10 Chappal waste (10 ke baad -5 HP!)`,
+                    true
+                  );
+                }
+                this.onStatsChange?.({ ...this.stats });
+              }
             }
           }
+        }
+
+        if (p.type === 'bomb') {
+          this.explodeBomb(p.x, p.y, p.z);
+        } else if (!hitLpg) {
+          this.spawnSparks(p.x, Math.max(0.2, p.y), p.z, p.type === 'rocket' ? '#f97316' : '#60a5fa', 6);
         }
         if (mesh) { this.scene.remove(mesh); this.projMeshes.delete(p.id); }
         this.projectiles.splice(i, 1);
@@ -2106,7 +2827,7 @@ export class GameWorld {
     });
     if (blasted > 0) {
       const hitGain = Math.min(8, Math.max(2, Math.ceil(blasted / 2)));
-      this.stats.score += blasted * 90;
+      this.awardScore(blasted * 90);
       this.stats.levelHits += hitGain;
       this.stats.hits += hitGain;
       this.checkLevelGoal();
@@ -2134,12 +2855,7 @@ export class GameWorld {
     this.stats.comboMultiplier = Math.min(8, 1 + Math.floor(this.stats.combo / 2));
 
     const feverMult = this.feverTimer > 0 ? 2 : 1;
-    const earned = npc.scoreValue * this.stats.comboMultiplier * feverMult;
-    this.stats.score += earned;
-    if (this.stats.score > this.stats.bestScore) {
-      this.stats.bestScore = this.stats.score;
-      try { localStorage.setItem('chappal_best_score', String(this.stats.bestScore)); } catch {}
-    }
+    const earned = this.awardScore(npc.scoreValue * this.stats.comboMultiplier * feverMult);
 
     soundManager.playHit(this.stats.combo);
     this.shakeIntensity = Math.max(this.shakeIntensity, npc.isVip ? 0.35 : 0.14);
@@ -2160,8 +2876,10 @@ export class GameWorld {
       npc.x, npc.y + 2.4, npc.z, npc.isVip ? '#fde047' : '#ffd166'
     );
 
-    npc.vx += p.vx * 0.2;
-    npc.vz += p.vz * 0.2;
+    const mass = npc.type === 'auto' ? 3.2 : npc.type === 'cow' ? 2.4 : 1.0;
+    npc.vx += (p.vx * 0.28) / mass;
+    npc.vz += (p.vz * 0.28) / mass;
+    npc.vy = Math.max(npc.vy ?? 0, (p.type === 'rocket' || this.megaTimer > 0 ? 7.2 : 4.2) / Math.sqrt(mass));
     this.onStatsChange?.(this.stats);
     this.checkLevelGoal();
   }
@@ -2199,7 +2917,7 @@ export class GameWorld {
         const f = (18 - d) * 1.8;
         npc.vx += ((npc.x - x) / (d + 0.1)) * f;
         npc.vz += ((npc.z - z) / (d + 0.1)) * f;
-        this.stats.score += 75 * (this.feverTimer > 0 ? 2 : 1);
+        this.awardScore(75 * (this.feverTimer > 0 ? 2 : 1));
       }
     });
     if (hitCount > 0) {
@@ -2323,28 +3041,23 @@ export class GameWorld {
   }
 
   private updateCamera(dt: number) {
+    this.playerGroup.getWorldDirection(_forward);
+    _forward.negate();
     if (this.cameraMode === 'top') {
       _vecA.set(this.playerPos.x, this.playerPos.y + 42, this.playerPos.z + 0.1);
       this.camera.position.lerp(_vecA, 8 * dt);
       this.camera.lookAt(this.playerPos.x, this.playerPos.y, this.playerPos.z);
     } else if (this.cameraMode === 'chappal') {
-      this.playerGroup.getWorldDirection(_forward);
-      _forward.negate();
-      _vecA.copy(this.playerPos).addScaledVector(_forward, 0.4);
-      _vecA.y += 0.4;
+      _vecA.set(this.playerPos.x + _forward.x * 0.4, this.playerPos.y + 0.4, this.playerPos.z + _forward.z * 0.4);
       this.camera.position.lerp(_vecA, 14 * dt);
-      _vecB.copy(this.playerPos).addScaledVector(_forward, 25);
+      _vecB.set(this.playerPos.x + _forward.x * 25, this.playerPos.y - 2, this.playerPos.z + _forward.z * 25);
       this.camera.lookAt(_vecB);
     } else {
-      this.playerGroup.getWorldDirection(_forward);
-      _forward.negate();
       const backDist = this.isBeaten ? 10.5 : 14.5;
       const height = this.isBeaten ? 6.0 : 9.2;
-      _vecA.copy(this.playerPos).addScaledVector(_forward, -backDist);
-      _vecA.y += height;
+      _vecA.set(this.playerPos.x - _forward.x * backDist, this.playerPos.y + height, this.playerPos.z - _forward.z * backDist);
       this.camera.position.lerp(_vecA, 6.5 * dt);
-      _vecB.copy(this.playerPos).addScaledVector(_forward, 5.5);
-      _vecB.y += 0.4;
+      _vecB.set(this.playerPos.x + _forward.x * 5.5, this.playerPos.y + 0.4, this.playerPos.z + _forward.z * 5.5);
       this.camera.lookAt(_vecB);
     }
 
@@ -2414,6 +3127,7 @@ export class GameWorld {
     if (!lm) return;
     this.playerPos.set(lm.x, 8.5, lm.z + 10);
     this.playerRot.y = Math.atan2(-lm.x, -lm.z);
+    this.targetHeading = this.playerRot.y;
     this.onToast?.(`Udd ke pahunch gaye: ${lm.name}!`);
   }
 
@@ -2421,7 +3135,8 @@ export class GameWorld {
     mapId: GameMode,
     levelNumber: number = 1,
     startPlaying: boolean = true,
-    preserveMatch: boolean = false
+    preserveMatch: boolean = false,
+    dailyModeOverride?: boolean
   ) {
     const clampedLevel = Math.max(1, Math.min(5, levelNumber));
     this.currentMap = mapId;
@@ -2429,23 +3144,58 @@ export class GameWorld {
     this.levelConfig = getLevelConfig(mapId, clampedLevel);
     this.mode = this.levelConfig.mode;
 
+    if (dailyModeOverride !== undefined) {
+      this.isDailyMode = dailyModeOverride;
+    }
+    this.dailyModifier = getDailyModifier();
+
+    // Reset PUBG Blue Zone & steering only on fresh 5-minute match (keep shrinking across levels!)
+    if (!preserveMatch) {
+      this.targetHeading = 0;
+      const isFastZone = this.isDailyMode && this.dailyModifier.id === 'maha_kutai';
+      this.blueCenterX = 0;
+      this.blueCenterZ = 0;
+      this.blueRadius = 148;
+      const safeOffsetAng = Math.random() * Math.PI * 2;
+      this.safeCenterX = Math.cos(safeOffsetAng) * 18;
+      this.safeCenterZ = Math.sin(safeOffsetAng) * 18;
+      this.safeRadius = 108;
+      this.blueZonePhase = 1;
+      this.blueZoneTimer = isFastZone ? 34 : 42;
+      this.blueZoneShrinking = false;
+      this.outsideBlueZone = false;
+      this.blueZoneDamageAccum = 0;
+    }
+
     this.isBlackout = false;
     this.isDustStorm = false;
     this.isSlipperyFlood = false;
-    this.isZeroGravity = false;
+    this.isZeroGravity = this.isDailyMode && this.dailyModifier.id === 'moon_gravity';
     this.windVec.set(0, 0);
+    if (this.isDailyMode && this.dailyModifier.id === 'aandhi_toofan') {
+      this.windVec.set(5.5, 2.2);
+    }
     this.isSurpriseTumbling = false;
     this.isBeaten = false;
     this.isLevelCleared = false;
     this.journeyTriggered = false;
     this.journeyTimer = this.mode === 'night' ? 9 : 11;
-    this.blackoutTimer = this.mode === 'mela' ? 12 : 11;
+    this.blackoutTimer =
+      this.isDailyMode && this.dailyModifier.id === 'andhera_ninja'
+        ? 6
+        : this.mode === 'mela'
+        ? 12
+        : 11;
     this.surpriseCrashTimer = 28;
+    this.obstacleHitCooldown = 0;
+    this.spawnGraceTimer = 2.0;
+    this.throwTrackers.clear();
     this.isPlaying = startPlaying;
 
     while (this.scene.children.length > 0) this.scene.remove(this.scene.children[0]);
     this.projectiles = [];
     this.projMeshes.clear();
+    this.melaBalloons = [];
     this.particles = [];
     this.floatingTexts = [];
 
@@ -2456,7 +3206,7 @@ export class GameWorld {
     this.shieldTimer = 0;
     this.stormTimer = 0;
     this.rapidTimer = 0;
-    this.speedBoostTimer = 0;
+    this.speedBoostTimer = this.isDailyMode && this.dailyModifier.id === 'mirchi_turbo' ? 10 : 0;
     this.feverTimer = 0;
     this.activePowerLabel = null;
     this.activePowerTime = 0;
@@ -2467,16 +3217,24 @@ export class GameWorld {
       this.stats.mobEscapes = 0;
       this.stats.crashes = 0;
       this.stats.matchTimeLeft = 300;
+      this.stats.wastedChappals = 0;
     }
 
     this.stats.mapId = this.currentMap;
     this.stats.level = this.currentLevel;
     this.stats.levelHits = 0;
     this.stats.levelGoal = this.levelConfig.goalHits;
-    this.stats.kutaiDmg = this.levelConfig.kutaiDmg;
+    this.stats.kutaiDmg = this.levelConfig.kutaiDmg + (this.isDailyMode && this.dailyModifier.id === 'maha_kutai' ? 4 : 0);
     this.stats.crowdCount = this.levelConfig.crowdCount;
     this.stats.combo = 0;
     this.stats.comboMultiplier = 1;
+    this.stats.isDailyMode = this.isDailyMode;
+    this.stats.dailyModifierTitle = this.isDailyMode ? `${this.dailyModifier.emoji} ${this.dailyModifier.title}` : undefined;
+    this.stats.dailyMultiplier = this.isDailyMode ? this.dailyModifier.scoreMultiplier : 1;
+    this.stats.blueZonePhase = this.blueZonePhase;
+    this.stats.blueZoneTimer = this.blueZoneTimer;
+    this.stats.blueZoneShrinking = false;
+    this.stats.outsideBlueZone = false;
 
     this.rebuildWorld(startPlaying);
 
@@ -2489,11 +3247,14 @@ export class GameWorld {
 
     this.onBlackout?.(false);
     this.onDustStorm?.(false);
+    this.onBlueZoneChange?.(false);
     this.onMobState?.(false, 0, 0);
     this.onEventBanner?.(null);
     this.onStatsChange?.({ ...this.stats });
     this.onToast?.(
-      `${this.levelConfig.badgeText} — Goal: ${this.levelConfig.goalHits} • Power: ${this.levelConfig.powerName}!`
+      this.isDailyMode
+        ? `${this.dailyModifier.emoji} DAILY ${this.dailyModifier.scoreMultiplier}x: ${this.levelConfig.badgeText} · Blue Zone Active!`
+        : `${this.levelConfig.badgeText} — Goal: ${this.levelConfig.goalHits} · Blue Zone Active!`
     );
   }
 
@@ -2510,10 +3271,35 @@ export class GameWorld {
     this.loadMapLevel(this.currentMap, 1, true, false);
   }
 
+  public stopToMenu() {
+    this.isPlaying = false;
+    this.isBeaten = false;
+    this.isLevelCleared = false;
+    this.isSurpriseTumbling = false;
+    this.playerHealth = this.maxHealth;
+    this.escapeMeter = 0;
+    this.attackersCount = 0;
+    this.keys = {};
+    this.touchMove = { x: 0, y: 0 };
+    this.isBoosting = false;
+    this.shakeIntensity = 0;
+    this.outsideBlueZone = false;
+    this.blueZoneDamageAccum = 0;
+    soundManager.stopAmbience();
+    soundManager.stopAllVoices();
+    this.onMobState?.(false, 0, 0);
+    this.onBlackout?.(false);
+    this.onDustStorm?.(false);
+    this.onBlueZoneChange?.(false);
+    this.onEventBanner?.(null);
+  }
+
   private triggerTimeUp() {
+    if (!this.isPlaying) return;
     this.isPlaying = false;
     this.isBeaten = false;
     soundManager.stopAmbience();
+    soundManager.stopAllVoices();
     soundManager.playDhol(true);
     soundManager.playMemeSound('mauj', { force: true });
     soundManager.playMemeDialogueById(68, { force: true });
@@ -2521,9 +3307,12 @@ export class GameWorld {
   }
 
   private triggerGameOver() {
+    if (!this.isPlaying) return;
     this.isPlaying = false;
+    this.isBeaten = false;
     this.stats.crashes++;
     soundManager.stopAmbience();
+    soundManager.stopAllVoices();
     soundManager.playMemeSound('paisa', { force: true });
     const overPool = [5, 12, 37];
     soundManager.playMemeDialogueById(overPool[Math.floor(Math.random() * overPool.length)], { force: true });

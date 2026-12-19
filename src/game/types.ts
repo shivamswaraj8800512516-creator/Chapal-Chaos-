@@ -25,15 +25,15 @@ export const MAPS: MapConfig[] = [
     title: 'City Chowk',
     shortTitle: 'City',
     description: 'Patang Ambush, Auto-Rickshaws & Hindi banter!',
-    crowdCount: 220,
+    crowdCount: 300,
   },
   {
     id: 'village',
     emoji: '🌾',
-    title: 'UP/Bihar Gaon',
+    title: 'Gaon',
     shortTitle: 'Gaon',
     description: 'Sarson khet, Desi Aandhi & Bhojpuri banter!',
-    crowdCount: 220,
+    crowdCount: 250,
   },
   {
     id: 'rainy',
@@ -57,7 +57,7 @@ export const MAPS: MapConfig[] = [
     title: 'Indian Mela',
     shortTitle: 'Mela',
     description: 'Bada Jhula, Maut Ka Kuan, Mithai & Dhol!',
-    crowdCount: 240,
+    crowdCount: 500,
   },
 ];
 
@@ -348,6 +348,7 @@ export interface NPCEntity {
   y: number;
   z: number;
   vx: number;
+  vy?: number;
   vz: number;
   rotY: number;
   targetRotY: number;
@@ -389,6 +390,7 @@ export interface GoldenSamosaEntity {
   bobOffset: number;
   active: boolean;
   respawnTimer: number;
+  relocateTimer: number;
 }
 
 export interface PowerUpEntity {
@@ -409,6 +411,7 @@ export interface PowerUpEntity {
 
 export interface ChappalProjectile {
   id: number;
+  throwId?: number;
   type: WeaponType | 'bomb';
   x: number;
   y: number;
@@ -426,6 +429,7 @@ export interface ChappalProjectile {
   radius: number;
   isPlayer: boolean;
   isAutoStorm?: boolean;
+  bounces?: number;
 }
 
 export interface WorldParticle {
@@ -462,6 +466,9 @@ export interface LeaderboardEntry {
   level: number;
   mobEscapes: number;
   rankTitle: string;
+  isDaily?: boolean;
+  dailyModifierTitle?: string;
+  dailyMultiplier?: number;
   createdAt: number;
 }
 
@@ -481,4 +488,12 @@ export interface GameStats {
   kutaiDmg: number;
   crowdCount: number;
   matchTimeLeft: number; // 300s (05:00)
+  wastedChappals: number;
+  isDailyMode: boolean;
+  dailyModifierTitle?: string;
+  dailyMultiplier: number;
+  blueZonePhase: number;
+  blueZoneTimer: number;
+  blueZoneShrinking: boolean;
+  outsideBlueZone: boolean;
 }

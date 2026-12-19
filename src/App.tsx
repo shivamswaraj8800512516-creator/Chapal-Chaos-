@@ -16,7 +16,7 @@ import {
 import { LeaderboardModal } from './game/LeaderboardModal';
 import { MapModal } from './game/MapModal';
 import { MemeSoundModal } from './game/MemeSoundModal';
-import { GameMode, GameStats, getLevelConfig, LevelConfig, LEVEL_SPECS, MAPS } from './game/types';
+import { GameMode, GameStats, getLevelConfig, LevelConfig, MAPS } from './game/types';
 
 export default function App() {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
@@ -47,6 +47,14 @@ export default function App() {
     kutaiDmg: initialConfig.kutaiDmg,
     crowdCount: initialConfig.crowdCount,
     matchTimeLeft: 300,
+    wastedChappals: 0,
+    isDailyMode: false,
+    dailyModifierTitle: undefined,
+    dailyMultiplier: 1,
+    blueZonePhase: 1,
+    blueZoneTimer: 42,
+    blueZoneShrinking: false,
+    outsideBlueZone: false,
   });
 
   const [isMemeModalOpen, setIsMemeModalOpen] = useState(false);
@@ -119,7 +127,7 @@ export default function App() {
         runSavedRef.current = false;
       }
       if (gameWorldRef.current) {
-        gameWorldRef.current.loadMapLevel(mapId, levelNum, startPlaying, false);
+        gameWorldRef.current.loadMapLevel(mapId, levelNum, startPlaying, false, false);
       }
       if (startPlaying) {
         soundManager.unlock();
@@ -150,7 +158,7 @@ export default function App() {
     setSelectedLevel(1);
     setGameState('playing');
     if (gameWorldRef.current) {
-      gameWorldRef.current.loadMapLevel(selectedMap, 1, true, false);
+      gameWorldRef.current.loadMapLevel(selectedMap, 1, true, false, false);
     }
   }, [selectedMap]);
 
@@ -165,7 +173,7 @@ export default function App() {
       setClearedLevel(null);
       setGameState('playing');
       if (gameWorldRef.current) {
-        gameWorldRef.current.loadMapLevel(mapId, nextLvl, true, true);
+        gameWorldRef.current.loadMapLevel(mapId, nextLvl, true, true, false);
       }
     } else {
       const idx = MAPS.findIndex((m) => m.id === mapId);
@@ -177,10 +185,18 @@ export default function App() {
       setClearedLevel(null);
       setGameState('playing');
       if (gameWorldRef.current) {
-        gameWorldRef.current.loadMapLevel(nextMap, 1, true, true);
+        gameWorldRef.current.loadMapLevel(nextMap, 1, true, true, false);
       }
     }
   }, [clearedLevel, selectedLevel, selectedMap]);
+
+  const handleBackToMenu = useCallback(() => {
+    gameWorldRef.current?.stopToMenu();
+    setClearedLevel(null);
+    setIsMapModalOpen(false);
+    setIsMemeModalOpen(false);
+    setGameState('title');
+  }, []);
 
   // Keyboard shortcuts for website play (ignores typing inside inputs!)
   useEffect(() => {
@@ -269,11 +285,11 @@ export default function App() {
                 CHAPPAL CHAOS 3D
               </h1>
               <p className="text-xs sm:text-sm font-bold text-[#5c4d7d] mt-1">
-                5 Indian Worlds · Min Target 50 Hits · Har Level Nayi Power · Indian Meme SFX
+                5 Indian Worlds · Surprise Twists & Powers · Real Indian Meme SFX
               </p>
             </div>
 
-            {/* 5-Map Selector Grid */}
+            {/* 5-Map Selector Grid (Crowd count kept secret for surprise!) */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 mb-4">
               {MAPS.map((mp) => {
                 const isSelected = selectedMap === mp.id;
@@ -291,9 +307,11 @@ export default function App() {
                     <div>
                       <div className="flex items-center justify-between">
                         <span className="text-2xl">{mp.emoji}</span>
-                        <span className="text-[10px] font-extrabold text-[#059669]">
-                          {mp.crowdCount}+ log
-                        </span>
+                        {isSelected && (
+                          <span className="text-[10px] font-extrabold text-[#059669]">
+                            SELECTED
+                          </span>
+                        )}
                       </div>
                       <div className="font-extrabold text-sm text-[#1a1423] mt-1.5">
                         {mp.title}
@@ -307,38 +325,19 @@ export default function App() {
               })}
             </div>
 
-            {/* Level Targets & Powers Preview Strip */}
-            <div className="bg-white border-2 border-[#1a1423] rounded-2xl p-3 mb-4">
-              <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#5c4d7d] mb-2 text-center">
-                5 Levels Progression: Next Target & Next Power
-              </div>
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-center">
-                {LEVEL_SPECS.map((sp) => (
-                  <div key={sp.level} className="p-2 rounded-xl bg-[#fff8e7] border border-[#1a1423]/25">
-                    <div className="text-[10px] font-extrabold text-[#5c4d7d]">
-                      LEVEL {sp.level} · 🎯 {sp.goalHits} Hits
-                    </div>
-                    <div className="text-xs font-extrabold text-[#1a1423] mt-0.5 truncate">
-                      {sp.powerName}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-
             {/* Single Dominant Play CTA */}
             <div className="text-center">
               <button
                 onClick={startGame}
                 className="w-full sm:w-auto px-10 py-3.5 bg-gradient-to-r from-[#06d6a0] to-[#12b886] text-[#1a1423] border-4 border-[#1a1423] rounded-2xl font-extrabold text-base sm:text-lg uppercase shadow-[0_6px_0_#1a1423] hover:brightness-105 active:translate-y-1 cursor-pointer tracking-wide"
               >
-                {selectedMapInfo.emoji} PLAY {selectedMapInfo.shortTitle.toUpperCase()} — START LEVEL 1 ✈️
+                {selectedMapInfo.emoji} PLAY {selectedMapInfo.shortTitle.toUpperCase()} — START GAME ✈️
               </button>
             </div>
 
-            {/* Controls Hint */}
+            {/* Clean Non-Spoiler Controls Hint */}
             <div className="mt-4 pt-3 border-t-2 border-[#1a1423]/15 text-center text-[11px] font-bold text-[#5c4d7d]">
-              WASD / Arrows or Joystick: Move · Click / Tap: Throw Chappal · 1 / 2 / 3: Weapons · E: Bomb · Space: Boost / Escape · L: Leaderboard
+              Joystick / WASD: Fly & Turn · Tap / Click: Hit · Space: Boost · M: Map · L: Leaderboard
             </div>
           </div>
         </div>
@@ -400,7 +399,7 @@ export default function App() {
                 {clearedLevel.id < 5 ? `PLAY LEVEL ${clearedLevel.id + 1} ▶️` : 'PLAY NEXT MAP ▶️'}
               </button>
               <button
-                onClick={() => setGameState('title')}
+                onClick={handleBackToMenu}
                 className="px-5 py-3 bg-[#ffd166] text-[#1a1423] border-4 border-[#1a1423] rounded-2xl font-extrabold text-sm uppercase shadow-[0_5px_0_#1a1423] hover:brightness-105 cursor-pointer"
               >
                 Main Menu
@@ -454,7 +453,7 @@ export default function App() {
                 🏆 Leaderboard
               </button>
               <button
-                onClick={() => setGameState('title')}
+                onClick={handleBackToMenu}
                 className="px-5 py-3 bg-white text-[#1a1423] border-4 border-[#1a1423] rounded-2xl font-extrabold text-sm uppercase shadow-[0_5px_0_#1a1423] cursor-pointer"
               >
                 Menu
@@ -524,7 +523,7 @@ export default function App() {
                 🏆 Leaderboard
               </button>
               <button
-                onClick={() => setGameState('title')}
+                onClick={handleBackToMenu}
                 className="px-5 py-3 bg-white text-[#1a1423] border-4 border-[#1a1423] rounded-2xl font-extrabold text-sm uppercase shadow-[0_5px_0_#1a1423] cursor-pointer"
               >
                 Menu
