@@ -1,0 +1,6 @@
+{
+  "name": "Chappal Chaos 3D: Multi-Mode Desi Edition",
+  "description": "Fly through Indian mohallas and villages, dodge chaotic traffic and electric wires, fling crazy chappals, escape mob beatings, and record custom desi voiceovers!",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
