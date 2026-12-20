@@ -13,7 +13,7 @@ interface HUDProps {
   gameWorld: GameWorld | null;
   stats: GameStats;
   mode: GameMode;
-  onOpenMemeBoard: () => void;
+  onBackToMenu: () => void;
   onOpenLeaderboard: () => void;
   onOpenMap: () => void;
   onSelectMode: (mode: GameMode) => void;
@@ -24,7 +24,7 @@ export const HUD: React.FC<HUDProps> = ({
   gameWorld,
   stats,
   mode,
-  onOpenMemeBoard,
+  onBackToMenu,
   onOpenLeaderboard,
   onOpenMap,
   onSelectMode,
@@ -34,7 +34,6 @@ export const HUD: React.FC<HUDProps> = ({
   const [zone, setZone] = useState('CHAI CHOWK');
   const [toast, setToast] = useState<string | null>('Chappal barsao!');
   const [isToastAlert, setIsToastAlert] = useState(false);
-  const [memeToast, setMemeToast] = useState<string | null>(null);
   const [isMobbed, setIsMobbed] = useState(false);
   const [escapeMeter, setEscapeMeter] = useState(0);
   const [attackersCount, setAttackersCount] = useState(0);
@@ -45,8 +44,6 @@ export const HUD: React.FC<HUDProps> = ({
   const [activeWeapon, setActiveWeapon] = useState<WeaponType>('hawai');
   const [bombCd, setBombCd] = useState(0);
   const [isMuted, setIsMuted] = useState(soundManager.getMuted());
-  const [memeEnabled, setMemeEnabled] = useState(soundManager.getMemeEnabled());
-  const [voiceEnabled, setVoiceEnabled] = useState(soundManager.getVoiceEnabled());
   const [cameraMode, setCameraMode] = useState<CameraMode>('third');
   const [activePowerLabel, setActivePowerLabel] = useState<string | null>(null);
   const [activePowerTime, setActivePowerTime] = useState(0);
@@ -68,15 +65,10 @@ export const HUD: React.FC<HUDProps> = ({
   const joystickRef = useRef<HTMLDivElement | null>(null);
   const joyKnobRef = useRef<HTMLDivElement | null>(null);
   const toastTimeoutRef = useRef<number | null>(null);
-  const memeTimeoutRef = useRef<number | null>(null);
 
   // Sync callbacks with GameWorld & SoundManager
   useEffect(() => {
-    soundManager.onMemePlayed = (caption) => {
-      setMemeToast(caption);
-      if (memeTimeoutRef.current) clearTimeout(memeTimeoutRef.current);
-      memeTimeoutRef.current = window.setTimeout(() => setMemeToast(null), 1900);
-    };
+    soundManager.onMemePlayed = undefined;
 
     if (!gameWorld) return;
 
@@ -255,7 +247,7 @@ export const HUD: React.FC<HUDProps> = ({
         miniCtx.restore();
       }
 
-      // Clamped, non-overlapping 3D speech bubbles (max 2, never blocking player center!)
+      // Red flashing hit dialogues right above hit NPC heads (max 3 visible)
       const cam = gameWorld.camera;
       const screenW = window.innerWidth;
       const screenH = window.innerHeight;
@@ -264,18 +256,16 @@ export const HUD: React.FC<HUDProps> = ({
       gameWorld.npcs.forEach((npc) => {
         if (!npc.dialogue) return;
         const distToCam = Math.hypot(npc.x - gameWorld.playerPos.x, npc.z - gameWorld.playerPos.z);
-        if (distToCam >= 30) return;
+        if (distToCam >= 48) return;
 
-        projVector.set(npc.x, npc.y + (npc.type === 'auto' ? 2.8 : 2.3), npc.z);
+        projVector.set(npc.x, npc.y + (npc.type === 'auto' ? 3.5 : 3.0), npc.z);
         projVector.project(cam);
 
         if (projVector.z > -1 && projVector.z < 1) {
           const sx = (projVector.x * 0.5 + 0.5) * screenW;
           const sy = (-(projVector.y * 0.5) + 0.5) * screenH;
 
-          // Keep outside HUD edges AND outside the center player character zone!
-          const nearPlayerCenter = Math.hypot(sx - screenW * 0.5, sy - screenH * 0.62) < 90;
-          if (!nearPlayerCenter && sx > 90 && sx < screenW - 90 && sy > 125 && sy < screenH - 135) {
+          if (sx > 55 && sx < screenW - 55 && sy > 95 && sy < screenH - 110) {
             candidates.push({
               id: npc.id,
               text: npc.dialogue,
@@ -291,8 +281,8 @@ export const HUD: React.FC<HUDProps> = ({
       candidates.sort((a, b) => (a.isAngry === b.isAngry ? a.dist - b.dist : a.isAngry ? -1 : 1));
       const spacedBubbles: typeof candidates = [];
       for (const c of candidates) {
-        if (spacedBubbles.length >= 2) break;
-        const tooClose = spacedBubbles.some((prev) => Math.hypot(prev.x - c.x, prev.y - c.y) < 135);
+        if (spacedBubbles.length >= 3) break;
+        const tooClose = spacedBubbles.some((prev) => Math.hypot(prev.x - c.x, prev.y - c.y) < 110);
         if (!tooClose) spacedBubbles.push(c);
       }
       setBubbles(spacedBubbles);
@@ -393,18 +383,6 @@ export const HUD: React.FC<HUDProps> = ({
     setIsMuted(next);
   };
 
-  const toggleMeme = () => {
-    const next = !memeEnabled;
-    soundManager.setMemeEnabled(next);
-    setMemeEnabled(next);
-  };
-
-  const toggleVoice = () => {
-    const next = !voiceEnabled;
-    soundManager.setVoiceEnabled(next);
-    setVoiceEnabled(next);
-  };
-
   const formatTimer = (sec: number) => {
     const clamped = Math.max(0, Math.ceil(sec));
     const m = Math.floor(clamped / 60);
@@ -420,32 +398,35 @@ export const HUD: React.FC<HUDProps> = ({
 
   return (
     <>
-      {/* 3D World Projected Speech Bubbles */}
+      {/* 3D World Projected Red Flashing Hit Dialogues */}
       <div className="fixed inset-0 pointer-events-none overflow-hidden z-10">
         {bubbles.map((b) => (
           <div
             key={b.id}
             style={{ left: `${b.x}px`, top: `${b.y}px` }}
-            className={`absolute -translate-x-1/2 -translate-y-full px-2 py-0.5 rounded-lg border font-extrabold text-[10px] whitespace-nowrap shadow max-w-[195px] truncate ${
-              b.isAngry
-                ? 'bg-rose-600/90 text-white border-white/80'
-                : 'bg-[#0e0a1a]/80 text-[#ffd166] border-[#ffd166]/70'
-            }`}
+            className="absolute -translate-x-1/2 -translate-y-full px-2.5 py-0.5 rounded-lg border-2 border-red-200 bg-[#ff1e2d]/95 text-white font-extrabold text-[11px] sm:text-xs whitespace-nowrap shadow-[0_0_14px_rgba(255,30,45,0.9)] max-w-[220px] truncate animate-pulse"
           >
             {b.text}
           </div>
         ))}
 
-        {/* 3D Floating Score Popups */}
-        {popups.map((p) => (
-          <div
-            key={p.id}
-            style={{ left: `${p.x}px`, top: `${p.y}px`, color: p.color }}
-            className="absolute -translate-x-1/2 -translate-y-1/2 font-extrabold text-xs sm:text-sm drop-shadow-[0_2px_2px_rgba(0,0,0,0.85)] whitespace-nowrap"
-          >
-            {p.text}
-          </div>
-        ))}
+        {/* 3D Floating Score & Blue System Poke Popups */}
+        {popups.map((p) => {
+          const isSystemBlue = p.color === '#38bdf8';
+          return (
+            <div
+              key={p.id}
+              style={{ left: `${p.x}px`, top: `${p.y}px`, color: isSystemBlue ? '#ffffff' : p.color }}
+              className={`absolute -translate-x-1/2 -translate-y-1/2 font-extrabold text-xs sm:text-sm whitespace-nowrap ${
+                isSystemBlue
+                  ? 'px-2.5 py-0.5 rounded-lg bg-[#0284c7]/95 border border-sky-200 shadow-[0_0_12px_rgba(56,189,248,0.85)]'
+                  : 'drop-shadow-[0_2px_2px_rgba(0,0,0,0.85)]'
+              }`}
+            >
+              {p.text}
+            </div>
+          );
+        })}
       </div>
 
       {/* Screen Effects Overlays */}
@@ -647,13 +628,12 @@ export const HUD: React.FC<HUDProps> = ({
               </button>
 
               <button
-                onClick={onOpenMemeBoard}
-                className={`w-7 h-7 sm:w-8 sm:h-8 rounded-lg border border-white/85 bg-gradient-to-tr from-[#ff006e] to-[#ff9f1c] text-white flex items-center justify-center text-xs sm:text-sm shadow hover:scale-105 cursor-pointer ${
-                  !memeEnabled ? 'opacity-50' : ''
-                }`}
-                title="Indian Meme Soundboard"
+                onClick={onBackToMenu}
+                className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg border border-white/85 bg-[#0e0a1a]/85 text-[#ffd166] flex items-center justify-center text-xs sm:text-sm shadow hover:bg-[#1a1423] hover:scale-105 cursor-pointer"
+                title="Main Menu"
+                aria-label="Main Menu"
               >
-                😂
+                🏠
               </button>
 
               <button
@@ -714,19 +694,14 @@ export const HUD: React.FC<HUDProps> = ({
         <div className="flex flex-col gap-1.5 w-full">
           {/* Sleek Toast / Event / System Miss Pill positioned safely near bottom above controls */}
           <div className="flex flex-col items-center gap-1 pointer-events-none w-full">
-            {memeToast && (
-              <div className="px-3 py-0.5 rounded-full bg-[#ffd166]/95 border border-[#1a1423] font-extrabold text-[11px] text-[#1a1423] shadow whitespace-nowrap">
-                🔊 {memeToast}
-              </div>
-            )}
             {toast && (
               <div
-                className={`px-3 py-0.5 rounded-full border font-extrabold text-[10.5px] sm:text-xs text-white shadow max-w-[90vw] truncate text-center ${
+                className={`px-3 py-0.5 rounded-full border font-extrabold text-[10.5px] sm:text-xs shadow max-w-[90vw] truncate text-center ${
                   isToastAlert
-                    ? 'bg-rose-700/90 border-white'
-                    : toast.startsWith('🤖 SYSTEM:')
-                    ? 'bg-slate-900/85 border-sky-400 text-sky-200'
-                    : 'bg-[#0e0a1a]/80 border-[#ffd166]/80'
+                    ? 'bg-rose-700/90 border-white text-white'
+                    : toast.startsWith('😂 ')
+                    ? 'bg-sky-700/95 border-sky-200 text-white'
+                    : 'bg-[#0e0a1a]/80 border-[#ffd166]/80 text-white'
                 }`}
               >
                 {toast}
@@ -799,21 +774,9 @@ export const HUD: React.FC<HUDProps> = ({
               <span className="text-white/40">·</span>
               <span>Space: Boost</span>
               <span className="text-white/40">·</span>
-              <button
-                type="button"
-                onClick={toggleMeme}
-                className="pointer-events-auto text-[#ffd166] hover:underline cursor-pointer"
-              >
-                😂 Memes: {memeEnabled ? 'ON' : 'OFF'}
-              </button>
+              <span>M: Map</span>
               <span className="text-white/40">·</span>
-              <button
-                type="button"
-                onClick={toggleVoice}
-                className="pointer-events-auto text-[#06d6a0] hover:underline cursor-pointer"
-              >
-                🗣️ Voice: {voiceEnabled ? 'ON' : 'OFF'}
-              </button>
+              <span>L: Leaderboard</span>
             </div>
 
             {/* Compact Weapons & Bomb Cluster */}

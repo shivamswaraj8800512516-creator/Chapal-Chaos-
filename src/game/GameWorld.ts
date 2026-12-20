@@ -60,6 +60,7 @@ import {
   NPCEntity,
   PowerUpEntity,
   PowerUpType,
+  sanitizeDialogueText,
   WeaponType,
   WorldParticle,
 } from './types';
@@ -1603,7 +1604,7 @@ export class GameWorld {
         npc.angryTimer = 18;
         if (alerted < 2 && enabledHitMemes.length > 0) {
           const m = enabledHitMemes[Math.floor(Math.random() * enabledHitMemes.length)];
-          npc.dialogue = m.text;
+          npc.dialogue = sanitizeDialogueText(m.text);
           npc.dialogueId = m.id;
           npc.dialogueTimer = 2.4;
         }
@@ -1641,8 +1642,11 @@ export class GameWorld {
 
     if (this.escapeMeter >= 100) {
       this.isBeaten = false;
+      this.isSurpriseTumbling = false;
       this.escapeMeter = 0;
       this.attackersCount = 0;
+      this.playerRot.z = 0;
+      this.playerRot.x = 0;
       this.stats.mobEscapes++;
       const escPts = this.awardScore(350);
       this.shakeIntensity = 0.55;
@@ -1653,21 +1657,32 @@ export class GameWorld {
       this.playerVel.y = 14;
       this.playerPos.y += 2.6;
 
+      // Immediately scatter & calm the entire mob clump so players can't farm easy hits after flying up!
+      const scatterBound = MAP_BOUND - 8;
       this.npcs.forEach((npc) => {
         const dx = npc.x - this.playerPos.x;
         const dz = npc.z - this.playerPos.z;
         const d = Math.hypot(dx, dz);
-        if (d < 20) {
-          npc.vx = (dx / (d + 0.1)) * 18;
-          npc.vz = (dz / (d + 0.1)) * 18;
-          npc.dialogue = '';
-          npc.dialogueTimer = 0;
+        npc.isAngry = false;
+        npc.angryTimer = 0;
+        npc.dialogue = '';
+        npc.dialogueTimer = 0;
+        npc.y = 0;
+        npc.vy = 0;
+        npc.vx = 0;
+        npc.vz = 0;
+        npc.targetRotY = Math.random() * Math.PI * 2;
+        if (d < 34) {
+          const ang = d > 0.1 ? Math.atan2(dz, dx) + (Math.random() - 0.5) * 0.9 : Math.random() * Math.PI * 2;
+          const dist = 30 + Math.random() * 44;
+          npc.x = Math.max(-scatterBound, Math.min(scatterBound, this.playerPos.x + Math.cos(ang) * dist));
+          npc.z = Math.max(-scatterBound, Math.min(scatterBound, this.playerPos.z + Math.sin(ang) * dist));
         }
       });
 
       this.spawnSparks(this.playerPos.x, this.playerPos.y, this.playerPos.z, '#06d6a0', 26);
       this.addFloatingText(`🚀 CHHU MANTAR! +${escPts}`, this.playerPos.x, this.playerPos.y + 2.5, this.playerPos.z, '#06d6a0');
-      this.onToast?.('🚀 KUTAI SE BACH GAYE! SAB UDD GAYE!', false);
+      this.onToast?.('🚀 KUTAI SE BACH GAYE! Bheed bikhar gayi!', false);
       this.onMobState?.(false, 0, 0);
       this.onStatsChange?.(this.stats);
     } else {
@@ -2534,7 +2549,8 @@ export class GameWorld {
       }
 
       if (npc.isAngry && !this.isBeaten) {
-        npc.angryTimer -= dt;
+        const distToPlayer = Math.hypot(this.playerPos.x - npc.x, this.playerPos.z - npc.z);
+        npc.angryTimer -= dt * (distToPlayer > 16 ? 2.6 : 1.1);
         if (npc.angryTimer <= 0) npc.isAngry = false;
       }
 
@@ -2756,10 +2772,13 @@ export class GameWorld {
                 !this.isLevelCleared
               ) {
                 this.stats.wastedChappals++;
-                const missDlg = soundManager.playMissSystemDialogue();
+                const missDlg = soundManager.playMissSystemDialogue(true);
                 if (missDlg) {
-                  this.addFloatingText(`🤖 ${missDlg.text}`, p.x, 1.9, p.z, '#38bdf8');
-                  this.onToast?.(`🤖 SYSTEM: "${missDlg.text}"`, false);
+                  const cleanMiss = sanitizeDialogueText(missDlg.text);
+                  if (cleanMiss) {
+                    this.addFloatingText(`😂 ${cleanMiss}`, p.x, 2.0, p.z, '#38bdf8');
+                    this.onToast?.(`😂 ${cleanMiss}`, false);
+                  }
                 }
                 if (this.stats.wastedChappals > 10) {
                   this.playerHealth = Math.max(0, this.playerHealth - 5);
@@ -2838,14 +2857,23 @@ export class GameWorld {
   private handleNpcHit(npc: NPCEntity, p: ChappalProjectile) {
     npc.hp -= p.damage;
     npc.isAngry = true;
-    npc.angryTimer = 14.0;
+    npc.angryTimer = 6.5;
 
-    // Strictly play enabled real-audio Indian memes (unexpected shuffle-bag timing)
-    const memeDlg = soundManager.playHitMemeDialogue(npc.gender, Boolean(npc.isVip));
-    if (memeDlg) {
-      npc.dialogue = memeDlg.text;
-      npc.dialogueId = memeDlg.id;
-      npc.dialogueTimer = 2.4;
+    // Immediately switch to the new meme sound (previous NPC keeps its red flashing message!)
+    const memeDlg = soundManager.playHitMemeDialogue(npc.gender, true);
+    const visualDlg =
+      memeDlg ??
+      (() => {
+        const hitPool = MEME_DIALOGUES.filter(
+          (m) => m.enabled !== false && Boolean(m.audioUrl) && (m.role === 'hit' || m.role === 'both')
+        );
+        return hitPool.length > 0 ? hitPool[Math.floor(Math.random() * hitPool.length)] : null;
+      })();
+    const cleanHitText = visualDlg ? sanitizeDialogueText(visualDlg.text) : '';
+    if (visualDlg && cleanHitText) {
+      npc.dialogue = cleanHitText;
+      npc.dialogueId = visualDlg.id;
+      npc.dialogueTimer = 2.8;
     }
 
     this.stats.hits++;
@@ -2867,7 +2895,7 @@ export class GameWorld {
       this.onToast?.(`🐐 BAKRA UCHAL GAYA! +${earned}`, false);
     } else if (npc.isVip) {
       this.spawnSparks(npc.x, npc.y + 1.8, npc.z, '#fde047', 20);
-      this.onToast?.(`👑 VIP HIT! ${memeDlg ? memeDlg.text : ''} (+${earned})`, false);
+      this.onToast?.(`👑 VIP HIT! ${cleanHitText} (+${earned})`, false);
       soundManager.playMemeSound('mauj', { force: true });
     }
 

@@ -218,6 +218,13 @@ export interface MemeDialogue {
   enabled?: boolean;
 }
 
+export function sanitizeDialogueText(raw: string): string {
+  return raw
+    .replace(/[^\p{L}\p{M}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export const MEME_DIALOGUES: MemeDialogue[] = [
   { id: 1, text: 'अबे तू है कौन बे?!', role: 'hit', gender: 'male', sting: 'hein', audioUrl: '/sounds/memes/abe_tu_hai_kaun.mp3', enabled: true },
   { id: 2, text: 'औकात में रहो!', role: 'hit', gender: 'female', sting: 'dhoom', audioUrl: '/sounds/memes/aukat_me_raho.mp3', enabled: true },

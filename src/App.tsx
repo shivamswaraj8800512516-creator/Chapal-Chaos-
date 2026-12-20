@@ -244,7 +244,7 @@ export default function App() {
           gameWorld={gameWorldRef.current}
           stats={stats}
           mode={selectedMap}
-          onOpenMemeBoard={() => setIsMemeModalOpen(true)}
+          onBackToMenu={handleBackToMenu}
           onOpenLeaderboard={() => setIsLeaderboardOpen(true)}
           onOpenMap={() => setIsMapModalOpen(true)}
           onSelectMode={handleModeChange}

@@ -54,6 +54,8 @@ class SoundManager {
   private activeVoiceUrl: string | null = null;
   private voiceRequestId: number = 0;
   private recentVoiceTimes: Map<number, number> = new Map();
+  private recentVoiceHistory: number[] = [];
+  private weirdWeights: Map<number, number> = new Map();
   private preloadStarted: boolean = false;
   private lastPickedHitId: number = -1;
   private lastPickedMissId: number = -1;
@@ -442,6 +444,55 @@ class SoundManager {
     return true;
   }
 
+  private getWeirdWeight(id: number): number {
+    let w = this.weirdWeights.get(id);
+    if (w === undefined) {
+      // Irregular ratio tiers: rare surprise (1), occasional (2), quirky (3), mid (5), punchy (7)
+      const tiers = [1, 1, 2, 2, 3, 5, 7];
+      w = tiers[Math.floor(Math.random() * tiers.length)];
+      this.weirdWeights.set(id, w);
+    }
+    return w;
+  }
+
+  private pickWeirdWeightedMeme(
+    candidates: MemeDialogue[],
+    lastId: number
+  ): MemeDialogue | null {
+    if (candidates.length === 0) return null;
+    if (candidates.length === 1) return candidates[0];
+
+    // Prefer clips not currently playing and not in recent history (last 5-6 triggers)
+    const avoidRecent = candidates.filter(
+      (c) =>
+        c.id !== lastId &&
+        c.audioUrl !== this.activeVoiceUrl &&
+        !this.recentVoiceHistory.includes(c.id)
+    );
+    const pool =
+      avoidRecent.length > 0
+        ? avoidRecent
+        : candidates.filter((c) => c.id !== lastId && c.audioUrl !== this.activeVoiceUrl);
+    const finalPool = pool.length > 0 ? pool : candidates;
+
+    // Roll irregular weight + small jitter so timing & distribution always feel unexpected
+    const weights = finalPool.map((c) => this.getWeirdWeight(c.id) * (0.65 + Math.random() * 0.9));
+    const total = weights.reduce((acc, v) => acc + v, 0);
+    let r = Math.random() * total;
+    for (let i = 0; i < finalPool.length; i++) {
+      r -= weights[i];
+      if (r <= 0) {
+        const picked = finalPool[i];
+        this.recentVoiceHistory.push(picked.id);
+        if (this.recentVoiceHistory.length > 6) {
+          this.recentVoiceHistory.shift();
+        }
+        return picked;
+      }
+    }
+    return finalPool[finalPool.length - 1];
+  }
+
   private drawFromShuffleBag(
     bag: number[],
     candidates: MemeDialogue[],
@@ -465,7 +516,6 @@ class SoundManager {
       bag.push(...fresh);
     }
 
-    // Avoid repeating any voice played within the last 10 seconds if alternatives exist
     const nonRecentIdx = [...bag].reverse().findIndex((id) => {
       const prev = this.recentVoiceTimes.get(id) ?? 0;
       return id !== lastId && now - prev > 10000;
@@ -535,31 +585,28 @@ class SoundManager {
     });
   }
 
-  public playHitMemeDialogue(npcGender?: 'male' | 'female', force: boolean = false): MemeDialogue | null {
+  public playHitMemeDialogue(npcGender?: 'male' | 'female', force: boolean = true): MemeDialogue | null {
     if (this.isMuted || !this.voiceEnabled) return null;
     const enabledHitPool = MEME_DIALOGUES.filter(
       (m) => m.enabled !== false && Boolean(m.audioUrl) && (m.role === 'hit' || m.role === 'both')
     );
     if (enabledHitPool.length === 0) return null;
 
-    const now = performance.now();
-    if (!force) {
-      if (now < this.activeMemeVoiceEndsAt) return null;
-      if (!this.canPlay('hitMeme', this.nextHitGapMs)) return null;
-      this.nextHitGapMs = 900 + Math.floor(Math.random() * 900);
-    }
+    // Tiny 80ms debounce so a single triple-chappal spread hitting 2 NPCs same frame doesn't glitch
+    if (!this.canPlay('hitMemeInstant', 80)) return null;
 
     const femalePool =
       npcGender === 'female' ? enabledHitPool.filter((m) => m.gender === 'female') : [];
-    const useFemale = femalePool.length > 0 && Math.random() < 0.45;
+    const useFemale = femalePool.length > 0 && Math.random() < 0.42;
     const picked = useFemale
-      ? femalePool[Math.floor(Math.random() * femalePool.length)]
-      : this.drawFromShuffleBag(this.hitShuffleBag, enabledHitPool, this.lastPickedHitId);
+      ? this.pickWeirdWeightedMeme(femalePool, this.lastPickedHitId)
+      : this.pickWeirdWeightedMeme(enabledHitPool, this.lastPickedHitId);
     if (!picked || !picked.audioUrl) return null;
 
+    // Immediately interrupt previous audio & play the new hit meme (previous NPC keeps its red text!)
     const played = this.playRealAudioClip(picked.audioUrl, {
       force,
-      cooldownMs: force ? 0 : 850,
+      cooldownMs: 0,
       text: picked.text,
       sting: picked.sting,
       notifyMeme: false,
@@ -572,7 +619,7 @@ class SoundManager {
     return played ? picked : null;
   }
 
-  public playMissSystemDialogue(force: boolean = false): MemeDialogue | null {
+  public playMissSystemDialogue(force: boolean = true): MemeDialogue | null {
     if (this.isMuted || !this.voiceEnabled) {
       this.playMissTone();
       return null;
@@ -582,26 +629,25 @@ class SoundManager {
     );
     if (enabledMissPool.length === 0) return null;
 
-    const now = performance.now();
     if (!force) {
-      if (now < this.activeMemeVoiceEndsAt) {
+      const now = performance.now();
+      if (now < this.activeMemeVoiceEndsAt || !this.canPlay('missSystem', this.nextMissGapMs)) {
         this.playMissTone();
         return null;
       }
-      if (!this.canPlay('missSystem', this.nextMissGapMs)) {
-        this.playMissTone();
-        return null;
-      }
-      this.nextMissGapMs = 1400 + Math.floor(Math.random() * 1100);
+      this.nextMissGapMs = 1100 + Math.floor(Math.random() * 900);
+    } else if (!this.canPlay('missSystemInstant', 120)) {
+      this.playMissTone();
+      return null;
     }
 
-    const picked = this.drawFromShuffleBag(this.missShuffleBag, enabledMissPool, this.lastPickedMissId);
+    const picked = this.pickWeirdWeightedMeme(enabledMissPool, this.lastPickedMissId);
     if (!picked || !picked.audioUrl) return null;
 
     this.playMissTone();
     const played = this.playRealAudioClip(picked.audioUrl, {
-      force,
-      cooldownMs: force ? 0 : 1200,
+      force: true,
+      cooldownMs: 0,
       text: picked.text,
       sting: picked.sting,
       notifyMeme: false,
