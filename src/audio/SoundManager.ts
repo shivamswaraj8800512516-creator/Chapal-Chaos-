@@ -1985,6 +1985,115 @@ class SoundManager {
       nSrc.stop(t + 0.06);
     }
   }
+
+  public playCartoonFallWhistle() {
+    if (this.isMuted || !this.canPlay('fallWhistle', 900)) return;
+    const out = this.getOutputNode();
+    if (!out || !this.ctx) return;
+    const t = this.ctx.currentTime;
+
+    const osc = this.ctx.createOscillator();
+    const lfo = this.ctx.createOscillator();
+    const lfoGain = this.ctx.createGain();
+    const g = this.ctx.createGain();
+
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(1180, t);
+    osc.frequency.exponentialRampToValueAtTime(240, t + 0.72);
+
+    lfo.type = 'sine';
+    lfo.frequency.setValueAtTime(12, t);
+    lfoGain.gain.setValueAtTime(34, t);
+    lfo.connect(lfoGain);
+    lfoGain.connect(osc.frequency);
+
+    g.gain.setValueAtTime(0.01, t);
+    g.gain.linearRampToValueAtTime(0.24, t + 0.05);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.76);
+
+    osc.connect(g);
+    g.connect(out);
+    osc.start(t);
+    lfo.start(t);
+    osc.stop(t + 0.78);
+    lfo.stop(t + 0.78);
+  }
+
+  public playCartoonSplatBoing() {
+    if (this.isMuted || !this.canPlay('splatBoing', 350)) return;
+    const out = this.getOutputNode();
+    if (!out || !this.ctx) return;
+    const t = this.ctx.currentTime;
+
+    // Low slapstick thud
+    const thud = this.ctx.createOscillator();
+    const tg = this.ctx.createGain();
+    thud.type = 'triangle';
+    thud.frequency.setValueAtTime(155, t);
+    thud.frequency.exponentialRampToValueAtTime(42, t + 0.16);
+    tg.gain.setValueAtTime(0.55, t);
+    tg.gain.exponentialRampToValueAtTime(0.001, t + 0.19);
+    thud.connect(tg);
+    tg.connect(out);
+    thud.start(t);
+    thud.stop(t + 0.2);
+
+    // Comic springy boing wobble
+    const boing = this.ctx.createOscillator();
+    const lfo = this.ctx.createOscillator();
+    const lg = this.ctx.createGain();
+    const bg = this.ctx.createGain();
+    boing.type = 'sine';
+    boing.frequency.setValueAtTime(190, t + 0.06);
+    boing.frequency.exponentialRampToValueAtTime(420, t + 0.16);
+    boing.frequency.exponentialRampToValueAtTime(210, t + 0.44);
+    lfo.frequency.setValueAtTime(22, t + 0.06);
+    lg.gain.setValueAtTime(48, t + 0.06);
+    lfo.connect(lg);
+    lg.connect(boing.frequency);
+    bg.gain.setValueAtTime(0.001, t + 0.06);
+    bg.gain.linearRampToValueAtTime(0.28, t + 0.09);
+    bg.gain.exponentialRampToValueAtTime(0.001, t + 0.48);
+    boing.connect(bg);
+    bg.connect(out);
+    boing.start(t + 0.06);
+    lfo.start(t + 0.06);
+    boing.stop(t + 0.5);
+    lfo.stop(t + 0.5);
+  }
+
+  public playCartoonCrowdLaugh() {
+    if (this.isMuted || !this.canPlay('crowdLaugh', 1400)) return;
+    const out = this.getOutputNode();
+    if (!out || !this.ctx) return;
+    const baseT = this.ctx.currentTime + 0.08;
+
+    // 3 overlapping playful cartoon chuckle voices (ha-ha-ha!)
+    const voices = [
+      { delay: 0, pitch: 440, count: 4, step: 0.11 },
+      { delay: 0.14, pitch: 580, count: 4, step: 0.095 },
+      { delay: 0.28, pitch: 310, count: 3, step: 0.13 },
+    ];
+    voices.forEach((v) => {
+      for (let i = 0; i < v.count; i++) {
+        const st = baseT + v.delay + i * v.step;
+        const osc = this.ctx!.createOscillator();
+        const g = this.ctx!.createGain();
+        osc.type = 'triangle';
+        const p = v.pitch * (1 - i * 0.05) + (Math.random() - 0.5) * 35;
+        osc.frequency.setValueAtTime(p, st);
+        osc.frequency.exponentialRampToValueAtTime(p * 1.18, st + 0.035);
+        osc.frequency.exponentialRampToValueAtTime(p * 0.85, st + 0.085);
+        g.gain.setValueAtTime(0.001, st);
+        g.gain.linearRampToValueAtTime(0.11, st + 0.015);
+        g.gain.exponentialRampToValueAtTime(0.001, st + 0.09);
+        osc.connect(g);
+        g.connect(out);
+        osc.start(st);
+        osc.stop(st + 0.095);
+      }
+    });
+  }
 }
 
 export const soundManager = new SoundManager();

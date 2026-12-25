@@ -6,8 +6,18 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { soundManager } from '../audio/SoundManager';
+import { isFullscreenActive, toggleGameFullscreen } from './fullscreen';
 import { GameWorld } from './GameWorld';
-import { CameraMode, GameMode, GameStats, MAPS, WeaponType } from './types';
+import { GRAPHICS_PRESETS, GraphicsQuality, nextGraphicsQuality } from './graphicsQuality';
+import { CameraMode, GameMode, GameStats, getVehicleRadarSpec, isVehicleType, MAPS, WeaponType } from './types';
+import {
+  getVillageRoadPolylines,
+  VILLAGE_BAGICHA,
+  VILLAGE_BAZAAR,
+  VILLAGE_CROP_FIELDS,
+  VILLAGE_LAKE,
+  VILLAGE_PLOWED_FIELDS,
+} from './villageLayout';
 
 interface HUDProps {
   gameWorld: GameWorld | null;
@@ -43,7 +53,14 @@ export const HUD: React.FC<HUDProps> = ({
   const [feverTimer, setFeverTimer] = useState(0);
   const [activeWeapon, setActiveWeapon] = useState<WeaponType>('hawai');
   const [bombCd, setBombCd] = useState(0);
+  const [bombVisibleTime, setBombVisibleTime] = useState(0);
+  const [rocketUses, setRocketUses] = useState(0);
+  const [rocketDisabled, setRocketDisabled] = useState(0);
+  const [tripleUses, setTripleUses] = useState(0);
+  const [tripleDisabled, setTripleDisabled] = useState(0);
   const [isMuted, setIsMuted] = useState(soundManager.getMuted());
+  const [isFullscreen, setIsFullscreen] = useState(isFullscreenActive());
+  const [quality, setQuality] = useState<GraphicsQuality>(gameWorld?.getGraphicsQuality() ?? 'medium');
   const [cameraMode, setCameraMode] = useState<CameraMode>('third');
   const [activePowerLabel, setActivePowerLabel] = useState<string | null>(null);
   const [activePowerTime, setActivePowerTime] = useState(0);
@@ -66,11 +83,24 @@ export const HUD: React.FC<HUDProps> = ({
   const joyKnobRef = useRef<HTMLDivElement | null>(null);
   const toastTimeoutRef = useRef<number | null>(null);
 
+  // Track browser fullscreen changes
+  useEffect(() => {
+    const syncFs = () => setIsFullscreen(isFullscreenActive());
+    document.addEventListener('fullscreenchange', syncFs);
+    document.addEventListener('webkitfullscreenchange', syncFs);
+    return () => {
+      document.removeEventListener('fullscreenchange', syncFs);
+      document.removeEventListener('webkitfullscreenchange', syncFs);
+    };
+  }, []);
+
   // Sync callbacks with GameWorld & SoundManager
   useEffect(() => {
     soundManager.onMemePlayed = undefined;
 
     if (!gameWorld) return;
+    setQuality(gameWorld.getGraphicsQuality());
+    gameWorld.onQualityChange = (q) => setQuality(q);
 
     gameWorld.onToast = (msg, alert = false) => {
       setToast(msg);
@@ -122,6 +152,11 @@ export const HUD: React.FC<HUDProps> = ({
     const loop = () => {
       setHp(Math.ceil(gameWorld.playerHealth));
       setBombCd(Math.ceil(gameWorld.bombCooldown));
+      setBombVisibleTime(Math.ceil(gameWorld.bombVisibleTimer));
+      setRocketUses(gameWorld.rocketUses);
+      setRocketDisabled(Math.ceil(gameWorld.rocketDisabledTimer));
+      setTripleUses(gameWorld.tripleUses);
+      setTripleDisabled(Math.ceil(gameWorld.tripleDisabledTimer));
       setActiveWeapon(gameWorld.activeWeapon);
       setCameraMode(gameWorld.cameraMode);
       setIsBlackout(gameWorld.isBlackout);
@@ -151,9 +186,96 @@ export const HUD: React.FC<HUDProps> = ({
             : 'rgba(15, 23, 42, 0.92)';
         miniCtx.fillRect(0, 0, mw, mh);
 
+        miniCtx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
         miniCtx.fillStyle = 'rgba(255, 255, 255, 0.16)';
-        miniCtx.fillRect(mCenter - 7 * mScale, 0, 14 * mScale, mh);
-        miniCtx.fillRect(0, mCenter - 7 * mScale, mw, 14 * mScale);
+        if (gameWorld.mode === 'village' || gameWorld.mode === 'rainy') {
+          if (gameWorld.mode === 'rainy') {
+            miniCtx.fillStyle = 'rgba(16, 185, 129, 0.2)';
+            miniCtx.fillRect(0, 0, mw, mh);
+          }
+
+          // 5 Crop fields + 2 Plowed Hal fields + Bagicha orchard + Gaon Bazaar
+          const fieldColors: Record<string, string> = {
+            sarson: 'rgba(234, 179, 8, 0.48)',
+            gehu: 'rgba(245, 158, 11, 0.45)',
+            makka: 'rgba(132, 204, 22, 0.42)',
+            ganna: 'rgba(22, 163, 74, 0.48)',
+            dhan: 'rgba(34, 197, 94, 0.45)',
+          };
+          VILLAGE_CROP_FIELDS.forEach((cf) => {
+            miniCtx.fillStyle = fieldColors[cf.kind] || 'rgba(34, 197, 94, 0.4)';
+            miniCtx.fillRect(mCenter + (cf.x - cf.w / 2) * mScale, mCenter + (cf.z - cf.d / 2) * mScale, cf.w * mScale, cf.d * mScale);
+          });
+          VILLAGE_PLOWED_FIELDS.forEach((pf) => {
+            miniCtx.fillStyle = 'rgba(120, 53, 15, 0.65)';
+            miniCtx.fillRect(mCenter + (pf.x - pf.w / 2) * mScale, mCenter + (pf.z - pf.d / 2) * mScale, pf.w * mScale, pf.d * mScale);
+          });
+          miniCtx.fillStyle = 'rgba(21, 128, 61, 0.52)';
+          miniCtx.fillRect(
+            mCenter + (VILLAGE_BAGICHA.x - VILLAGE_BAGICHA.w / 2) * mScale,
+            mCenter + (VILLAGE_BAGICHA.z - VILLAGE_BAGICHA.d / 2) * mScale,
+            VILLAGE_BAGICHA.w * mScale,
+            VILLAGE_BAGICHA.d * mScale
+          );
+          miniCtx.fillStyle = 'rgba(249, 115, 22, 0.62)';
+          miniCtx.fillRect(
+            mCenter + (VILLAGE_BAZAAR.x - VILLAGE_BAZAAR.w / 2) * mScale,
+            mCenter + (VILLAGE_BAZAAR.z - VILLAGE_BAZAAR.d / 2) * mScale,
+            VILLAGE_BAZAAR.w * mScale,
+            VILLAGE_BAZAAR.d * mScale
+          );
+
+          // Pakka Talab Lake
+          miniCtx.fillStyle = 'rgba(56, 189, 248, 0.68)';
+          miniCtx.beginPath();
+          miniCtx.ellipse(
+            mCenter + VILLAGE_LAKE.x * mScale,
+            mCenter + VILLAGE_LAKE.z * mScale,
+            VILLAGE_LAKE.rx * mScale,
+            VILLAGE_LAKE.rz * mScale,
+            0,
+            0,
+            Math.PI * 2
+          );
+          miniCtx.fill();
+
+          // Winding (Tedhi-Medhi) Kachhi Sadak splines
+          miniCtx.strokeStyle = gameWorld.mode === 'rainy' ? 'rgba(180, 122, 74, 0.8)' : 'rgba(217, 159, 92, 0.82)';
+          miniCtx.lineCap = 'round';
+          miniCtx.lineJoin = 'round';
+          getVillageRoadPolylines().forEach((road) => {
+            miniCtx.lineWidth = Math.max(2, road.width * mScale);
+            miniCtx.beginPath();
+            road.points.forEach((pt, idx) => {
+              const rx = mCenter + pt.x * mScale;
+              const ry = mCenter + pt.z * mScale;
+              if (idx === 0) miniCtx.moveTo(rx, ry);
+              else miniCtx.lineTo(rx, ry);
+            });
+            miniCtx.stroke();
+          });
+        } else if (gameWorld.mode === 'mela') {
+          miniCtx.fillRect(mCenter - 7 * mScale, 0, 14 * mScale, mh);
+          miniCtx.fillRect(0, mCenter - 7 * mScale, mw, 14 * mScale);
+          miniCtx.lineWidth = Math.max(2.5, 8 * mScale);
+          miniCtx.strokeRect(mCenter - 65 * mScale, mCenter - 65 * mScale, 130 * mScale, 130 * mScale);
+          miniCtx.strokeRect(mCenter - 112 * mScale, mCenter - 112 * mScale, 224 * mScale, 224 * mScale);
+          miniCtx.beginPath();
+          miniCtx.arc(mCenter, mCenter, 16 * mScale, 0, Math.PI * 2);
+          miniCtx.stroke();
+        } else {
+          miniCtx.fillRect(mCenter - 7 * mScale, 0, 14 * mScale, mh);
+          miniCtx.fillRect(0, mCenter - 7 * mScale, mw, 14 * mScale);
+          miniCtx.fillRect(mCenter - 69 * mScale, 0, 10 * mScale, mh);
+          miniCtx.fillRect(mCenter + 59 * mScale, 0, 10 * mScale, mh);
+          miniCtx.fillRect(0, mCenter - 69 * mScale, mw, 10 * mScale);
+          miniCtx.fillRect(0, mCenter + 59 * mScale, mw, 10 * mScale);
+          miniCtx.lineWidth = Math.max(2.5, 8 * mScale);
+          miniCtx.strokeRect(mCenter - 114 * mScale, mCenter - 114 * mScale, 228 * mScale, 228 * mScale);
+          miniCtx.beginPath();
+          miniCtx.arc(mCenter, mCenter, 20 * mScale, 0, Math.PI * 2);
+          miniCtx.stroke();
+        }
 
         gameWorld.powerUps.forEach((pu) => {
           if (!pu.active) return;
@@ -188,17 +310,25 @@ export const HUD: React.FC<HUDProps> = ({
           const nx = mCenter + npc.x * mScale;
           const ny = mCenter + npc.z * mScale;
           const isCrowd = npc.instIndex !== undefined;
+          const isVeh = isVehicleType(npc.type);
+          const vSpec = isVeh ? getVehicleRadarSpec(npc.type) : null;
           miniCtx.fillStyle = npc.isVip
             ? '#fde047'
             : npc.isAngry
             ? '#ff0055'
-            : npc.type === 'auto'
-            ? '#06d6a0'
+            : vSpec
+            ? vSpec.color
             : isCrowd
             ? 'rgba(245, 158, 11, 0.72)'
             : '#f59e0b';
           miniCtx.beginPath();
-          miniCtx.arc(nx, ny, npc.isVip ? 2.6 : npc.isAngry ? 1.9 : isCrowd ? 1.1 : 1.8, 0, Math.PI * 2);
+          miniCtx.arc(
+            nx,
+            ny,
+            npc.isVip ? 2.6 : npc.isAngry ? 1.9 : vSpec ? Math.max(2.0, vSpec.radius * 0.45) : isCrowd ? 1.1 : 1.8,
+            0,
+            Math.PI * 2
+          );
           miniCtx.fill();
         });
 
@@ -258,7 +388,8 @@ export const HUD: React.FC<HUDProps> = ({
         const distToCam = Math.hypot(npc.x - gameWorld.playerPos.x, npc.z - gameWorld.playerPos.z);
         if (distToCam >= 48) return;
 
-        projVector.set(npc.x, npc.y + (npc.type === 'auto' ? 3.5 : 3.0), npc.z);
+        const yOff = isVehicleType(npc.type) ? getVehicleRadarSpec(npc.type).labelHeight : 3.0;
+        projVector.set(npc.x, npc.y + yOff, npc.z);
         projVector.project(cam);
 
         if (projVector.z > -1 && projVector.z < 1) {
@@ -307,46 +438,35 @@ export const HUD: React.FC<HUDProps> = ({
     return () => cancelAnimationFrame(animId);
   }, [gameWorld]);
 
-  // Interactive Virtual Joystick (Touch & Mouse Drag)
+  // Interactive Virtual Joystick (Stable Multi-Touch & Progressive Curve)
   useEffect(() => {
     const joy = joystickRef.current;
     const knob = joyKnobRef.current;
     if (!joy || !knob || !gameWorld) return;
 
-    let isDragging = false;
-    let startX = 0;
-    let startY = 0;
+    let activePointerId: number | null = null;
+    let centerX = 0;
+    let centerY = 0;
+    let maxDist = 48;
 
-    const onPointerDown = (e: PointerEvent) => {
-      soundManager.unlock();
-      isDragging = true;
-      try { joy.setPointerCapture(e.pointerId); } catch {}
-      const rect = joy.getBoundingClientRect();
-      startX = rect.left + rect.width / 2;
-      startY = rect.top + rect.height / 2;
-      onPointerMove(e);
-    };
-
-    const onPointerMove = (e: PointerEvent) => {
-      if (!isDragging) return;
-      const rect = joy.getBoundingClientRect();
-      const dx = e.clientX - startX;
-      const dy = e.clientY - startY;
+    const updateFromPointer = (clientX: number, clientY: number) => {
+      const dx = clientX - centerX;
+      const dy = clientY - centerY;
       const dist = Math.hypot(dx, dy);
-      const maxDist = Math.max(40, rect.width * 0.36);
       const angle = Math.atan2(dy, dx);
       const clampedDist = Math.min(dist, maxDist);
       const rawNorm = clampedDist / maxDist;
 
-      // Deadzone (0.18) + nonlinear response curve for rock-solid small movements
+      // Wide deadzone (0.18) + smooth 1.9 exponent curve prevents twitchy overshooting
       const deadzone = 0.18;
       if (rawNorm <= deadzone) {
-        knob.style.transform = `translate(${Math.cos(angle) * clampedDist * 0.35}px, ${Math.sin(angle) * clampedDist * 0.35}px)`;
+        knob.style.transform = `translate(${Math.cos(angle) * clampedDist * 0.25}px, ${Math.sin(angle) * clampedDist * 0.25}px)`;
         gameWorld.touchMove = { x: 0, y: 0 };
         return;
       }
 
-      const scaled = Math.pow((rawNorm - deadzone) / (1 - deadzone), 1.65);
+      const norm = (rawNorm - deadzone) / (1 - deadzone);
+      const scaled = Math.pow(norm, 1.9) * 0.88;
       const kx = Math.cos(angle) * clampedDist;
       const ky = Math.sin(angle) * clampedDist;
 
@@ -357,9 +477,26 @@ export const HUD: React.FC<HUDProps> = ({
       };
     };
 
+    const onPointerDown = (e: PointerEvent) => {
+      if (activePointerId !== null) return;
+      soundManager.unlock();
+      activePointerId = e.pointerId;
+      try { joy.setPointerCapture(e.pointerId); } catch {}
+      const rect = joy.getBoundingClientRect();
+      centerX = rect.left + rect.width / 2;
+      centerY = rect.top + rect.height / 2;
+      maxDist = Math.max(46, rect.width * 0.42);
+      updateFromPointer(e.clientX, e.clientY);
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      if (activePointerId === null || e.pointerId !== activePointerId) return;
+      updateFromPointer(e.clientX, e.clientY);
+    };
+
     const onPointerUp = (e: PointerEvent) => {
-      if (!isDragging) return;
-      isDragging = false;
+      if (activePointerId === null || e.pointerId !== activePointerId) return;
+      activePointerId = null;
       try { joy.releasePointerCapture(e.pointerId); } catch {}
       knob.style.transform = 'translate(0px, 0px)';
       gameWorld.touchMove = { x: 0, y: 0 };
@@ -458,7 +595,7 @@ export const HUD: React.FC<HUDProps> = ({
       />
 
       {/* Responsive Ultra-Clean Non-Blocking HUD Layer */}
-      <div className="fixed inset-0 pointer-events-none z-30 flex flex-col justify-between p-2 sm:p-3 gap-1.5">
+      <div className="fixed inset-0 pointer-events-none z-30 flex flex-col justify-between px-2 sm:px-3 pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] gap-1.5">
         {/* TOP BAR (Slim Stats Left + Compact Icons & Minimap Right) */}
         <div className="flex justify-between items-start gap-2 w-full">
           {/* Top-Left Cluster: Strictly 2 compact rows so 85%+ of 3D world stays visible! */}
@@ -663,6 +800,26 @@ export const HUD: React.FC<HUDProps> = ({
               </button>
 
               <button
+                onClick={() => {
+                  const next = nextGraphicsQuality(quality);
+                  setQuality(next);
+                  gameWorld?.setGraphicsQuality(next);
+                }}
+                className="px-1.5 h-7 sm:h-8 rounded-lg border border-white/85 bg-[#0e0a1a]/80 text-[#ffd166] flex items-center justify-center text-[9px] sm:text-[10px] font-extrabold shadow hover:bg-[#1a1423] cursor-pointer"
+                title={`Graphics: ${GRAPHICS_PRESETS[quality].label} (Click to switch)`}
+              >
+                ✨{GRAPHICS_PRESETS[quality].shortLabel}
+              </button>
+
+              <button
+                onClick={() => { void toggleGameFullscreen(); }}
+                className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg border border-white/85 bg-[#0e0a1a]/80 text-white flex items-center justify-center text-xs sm:text-sm shadow hover:bg-[#1a1423] cursor-pointer"
+                title={isFullscreen ? 'Exit Fullscreen' : 'Play Fullscreen'}
+              >
+                {isFullscreen ? '🗗' : '⛶'}
+              </button>
+
+              <button
                 onClick={onRestart}
                 className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg border border-white/85 bg-[#0e0a1a]/80 text-white flex items-center justify-center text-xs sm:text-sm shadow hover:bg-[#1a1423] cursor-pointer"
                 title="Restart Match"
@@ -743,10 +900,10 @@ export const HUD: React.FC<HUDProps> = ({
             </div>
           )}
 
-          {/* BOTTOM CONTROLS ROW: Compact Virtual Joystick + Website Hint + Weapons & Bomb */}
-          <div className="flex items-end justify-between gap-2 w-full">
-            {/* Interactive Virtual Joystick (Larger thumb-friendly pad) */}
-            <div className="pointer-events-auto flex flex-col items-center gap-1 select-none shrink-0">
+          {/* BOTTOM CONTROLS ROW: Raised Virtual Joystick + Non-Clipped Action Buttons */}
+          <div className="flex items-end justify-between gap-2 w-full min-w-0">
+            {/* Interactive Virtual Joystick (Raised higher into thumb zone on mobile) */}
+            <div className="pointer-events-auto flex flex-col items-center gap-1 select-none shrink-0 mb-12 ml-1 sm:mb-0 sm:ml-0">
               <div
                 ref={joystickRef}
                 className="relative w-24 h-24 sm:w-28 sm:h-28 rounded-full bg-[#0e0a1a]/75 border-[3px] border-[#ffd166]/90 shadow-xl touch-none cursor-grab active:cursor-grabbing flex items-center justify-center"
@@ -779,49 +936,87 @@ export const HUD: React.FC<HUDProps> = ({
               <span>L: Leaderboard</span>
             </div>
 
-            {/* Compact Weapons & Bomb Cluster */}
-            <div className="pointer-events-auto grid grid-cols-2 sm:flex sm:items-center gap-1 sm:gap-1.5 shrink-0">
+            {/* Compact Weapons & Skill Timers Cluster (Wraps cleanly so no button clips on mobile) */}
+            <div className="pointer-events-auto flex-1 min-w-0 sm:flex-none flex flex-wrap justify-end items-center gap-1.5 mb-2 sm:mb-0">
               <button
                 onClick={() => gameWorld?.selectWeapon('hawai')}
-                className={`px-2 sm:px-3 py-1 sm:py-1.5 rounded-xl border font-extrabold text-[10px] sm:text-xs cursor-pointer shadow transition-all ${
+                className={`px-2 sm:px-3 py-2 sm:py-1.5 rounded-xl border font-extrabold text-[10px] sm:text-xs whitespace-nowrap cursor-pointer shadow transition-all ${
                   activeWeapon === 'hawai'
                     ? 'bg-[#06d6a0] text-[#1a1423] border-white'
-                    : 'bg-[#0e0a1a]/80 text-white border-white/75 hover:bg-[#1a1423]'
+                    : 'bg-[#0e0a1a]/85 text-white border-white/75 hover:bg-[#1a1423]'
                 }`}
               >
-                🩴 Hawai [1]
+                🩴 Hawai<span className="hidden sm:inline"> [1]</span>
               </button>
               <button
                 onClick={() => gameWorld?.selectWeapon('rocket')}
-                className={`px-2 sm:px-3 py-1 sm:py-1.5 rounded-xl border font-extrabold text-[10px] sm:text-xs cursor-pointer shadow transition-all ${
-                  activeWeapon === 'rocket'
-                    ? 'bg-[#06d6a0] text-[#1a1423] border-white'
-                    : 'bg-[#0e0a1a]/80 text-white border-white/75 hover:bg-[#1a1423]'
+                disabled={rocketDisabled > 0}
+                title={
+                  rocketDisabled > 0
+                    ? `Rocket cooldown: ${rocketDisabled}s`
+                    : `Rocket remaining before 15s cooldown: ${Math.max(0, 10 - rocketUses)}/10`
+                }
+                className={`px-2 sm:px-3 py-2 sm:py-1.5 rounded-xl border font-extrabold text-[10px] sm:text-xs whitespace-nowrap shadow transition-all tabular-nums ${
+                  rocketDisabled > 0
+                    ? 'bg-slate-800/90 text-rose-300 border-rose-400/70 opacity-85 cursor-not-allowed'
+                    : activeWeapon === 'rocket'
+                    ? 'bg-[#06d6a0] text-[#1a1423] border-white cursor-pointer'
+                    : 'bg-[#0e0a1a]/85 text-white border-white/75 hover:bg-[#1a1423] cursor-pointer'
                 }`}
               >
-                🚀 Rocket [2]
+                {rocketDisabled > 0 ? (
+                  <>🚀 Rocket ⏳{rocketDisabled}s</>
+                ) : (
+                  <>
+                    🚀 Rocket<span className="hidden sm:inline"> [2]</span> ({Math.max(0, 10 - rocketUses)}
+                    <span className="hidden sm:inline">/10</span>)
+                  </>
+                )}
               </button>
               <button
                 onClick={() => gameWorld?.selectWeapon('triple')}
-                className={`px-2 sm:px-3 py-1 sm:py-1.5 rounded-xl border font-extrabold text-[10px] sm:text-xs cursor-pointer shadow transition-all ${
-                  activeWeapon === 'triple'
-                    ? 'bg-[#06d6a0] text-[#1a1423] border-white'
-                    : 'bg-[#0e0a1a]/80 text-white border-white/75 hover:bg-[#1a1423]'
+                disabled={tripleDisabled > 0}
+                title={
+                  tripleDisabled > 0
+                    ? `Triple cooldown: ${tripleDisabled}s`
+                    : `Triple remaining before 20s cooldown: ${Math.max(0, 10 - tripleUses)}/10`
+                }
+                className={`px-2 sm:px-3 py-2 sm:py-1.5 rounded-xl border font-extrabold text-[10px] sm:text-xs whitespace-nowrap shadow transition-all tabular-nums ${
+                  tripleDisabled > 0
+                    ? 'bg-slate-800/90 text-amber-300 border-amber-400/70 opacity-85 cursor-not-allowed'
+                    : activeWeapon === 'triple'
+                    ? 'bg-[#06d6a0] text-[#1a1423] border-white cursor-pointer'
+                    : 'bg-[#0e0a1a]/85 text-white border-white/75 hover:bg-[#1a1423] cursor-pointer'
                 }`}
               >
-                🔥 Triple [3]
+                {tripleDisabled > 0 ? (
+                  <>🔥 Triple ⏳{tripleDisabled}s</>
+                ) : (
+                  <>
+                    🔥 Triple<span className="hidden sm:inline"> [3]</span> ({Math.max(0, 10 - tripleUses)}
+                    <span className="hidden sm:inline">/10</span>)
+                  </>
+                )}
               </button>
-              <button
-                onClick={() => gameWorld?.throwBomb()}
-                disabled={bombCd > 0}
-                className={`px-2.5 sm:px-3.5 py-1 sm:py-1.5 rounded-xl border border-white font-extrabold text-[10px] sm:text-xs text-white shadow cursor-pointer ${
-                  bombCd > 0
-                    ? 'bg-gray-700/80 opacity-60 cursor-not-allowed'
-                    : 'bg-gradient-to-r from-[#ff5400] to-[#ff006e] hover:brightness-110 active:scale-95'
-                }`}
-              >
-                💣 {bombCd > 0 ? `(${bombCd}s)` : 'BOMB [E]'}
-              </button>
+              {bombVisibleTime > 0 && (
+                <button
+                  onClick={() => gameWorld?.throwBomb()}
+                  disabled={bombCd > 0}
+                  className={`px-2 sm:px-3.5 py-2 sm:py-1.5 rounded-xl border-2 border-yellow-300 font-extrabold text-[10px] sm:text-xs whitespace-nowrap text-white shadow-lg tabular-nums ${
+                    bombCd > 0
+                      ? 'bg-gray-700/85 opacity-70 cursor-not-allowed'
+                      : 'bg-gradient-to-r from-[#ff5400] to-[#ff006e] hover:brightness-110 active:scale-95 animate-pulse cursor-pointer'
+                  }`}
+                >
+                  {bombCd > 0 ? (
+                    <>💣 {bombCd}s · {bombVisibleTime}s</>
+                  ) : (
+                    <>
+                      💣 BOMB<span className="hidden sm:inline"> [E]</span> · {bombVisibleTime}s
+                    </>
+                  )}
+                </button>
+              )}
             </div>
           </div>
         </div>

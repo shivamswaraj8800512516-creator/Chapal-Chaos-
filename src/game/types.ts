@@ -65,7 +65,7 @@ export type PowerUpType = 'mega' | 'shield' | 'storm' | 'rapid' | 'heal';
 
 export interface LevelSpec {
   level: number; // 1..5
-  goalHits: number; // Min 50 -> 75 -> 100 -> 125 -> 150
+  goalHits: number; // Balanced for ~4 min out of 5 min match: 220 -> 250 -> 280 -> 310 -> 340
   kutaiDmg: number; // 5 -> 7 -> 10 -> 13 -> 16
   kutaiInterval: number; // 0.58s -> 0.48s -> 0.38s -> 0.30s -> 0.24s
   eventTitle: string;
@@ -77,7 +77,7 @@ export interface LevelSpec {
 export const LEVEL_SPECS: LevelSpec[] = [
   {
     level: 1,
-    goalHits: 50,
+    goalHits: 220,
     kutaiDmg: 5,
     kutaiInterval: 0.58,
     eventTitle: 'PATANG AMBUSH',
@@ -87,7 +87,7 @@ export const LEVEL_SPECS: LevelSpec[] = [
   },
   {
     level: 2,
-    goalHits: 75,
+    goalHits: 250,
     kutaiDmg: 7,
     kutaiInterval: 0.48,
     eventTitle: 'DESI AANDHI',
@@ -97,7 +97,7 @@ export const LEVEL_SPECS: LevelSpec[] = [
   },
   {
     level: 3,
-    goalHits: 100,
+    goalHits: 280,
     kutaiDmg: 10,
     kutaiInterval: 0.38,
     eventTitle: 'ZERO GRAVITY / FLOOD',
@@ -107,7 +107,7 @@ export const LEVEL_SPECS: LevelSpec[] = [
   },
   {
     level: 4,
-    goalHits: 125,
+    goalHits: 310,
     kutaiDmg: 13,
     kutaiInterval: 0.30,
     eventTitle: 'BIJLI GUL & MOB RUSH',
@@ -117,7 +117,7 @@ export const LEVEL_SPECS: LevelSpec[] = [
   },
   {
     level: 5,
-    goalHits: 150,
+    goalHits: 340,
     kutaiDmg: 16,
     kutaiInterval: 0.24,
     eventTitle: 'CYLINDER BARSAAT FINALE',
@@ -347,9 +347,61 @@ export interface Landmark {
   description: string;
 }
 
+export type VehicleNPCType =
+  | 'auto'
+  | 'bike'
+  | 'car'
+  | 'bus'
+  | 'truck'
+  | 'tractor'
+  | 'bailgadi'
+  | 'tanga'
+  | 'cycle';
+
+export const VEHICLE_TYPE_SET = new Set<string>([
+  'auto',
+  'bike',
+  'car',
+  'bus',
+  'truck',
+  'tractor',
+  'bailgadi',
+  'tanga',
+  'cycle',
+]);
+
+export function isVehicleType(type: NPCEntity['type']): boolean {
+  return VEHICLE_TYPE_SET.has(type);
+}
+
+export function getVehicleRadarSpec(type: NPCEntity['type']): { color: string; radius: number; labelHeight: number } {
+  switch (type) {
+    case 'bus':
+      return { color: '#ef4444', radius: 5.5, labelHeight: 4.3 };
+    case 'truck':
+      return { color: '#f97316', radius: 5.6, labelHeight: 4.4 };
+    case 'tractor':
+      return { color: '#22c55e', radius: 5.0, labelHeight: 3.9 };
+    case 'bailgadi':
+      return { color: '#d97706', radius: 4.7, labelHeight: 3.6 };
+    case 'tanga':
+      return { color: '#ec4899', radius: 4.4, labelHeight: 3.6 };
+    case 'car':
+      return { color: '#38bdf8', radius: 4.5, labelHeight: 3.2 };
+    case 'auto':
+      return { color: '#06d6a0', radius: 4.2, labelHeight: 3.5 };
+    case 'bike':
+      return { color: '#a855f7', radius: 3.4, labelHeight: 3.0 };
+    case 'cycle':
+      return { color: '#eab308', radius: 3.1, labelHeight: 2.9 };
+    default:
+      return { color: '#f59e0b', radius: 2.8, labelHeight: 3.0 };
+  }
+}
+
 export interface NPCEntity {
   id: string;
-  type: 'aunty' | 'uncle' | 'rowdy' | 'chaiwala' | 'tommy' | 'auto' | 'cow' | 'bakra';
+  type: 'aunty' | 'uncle' | 'rowdy' | 'chaiwala' | 'tommy' | 'cow' | 'bakra' | VehicleNPCType;
   name: string;
   x: number;
   y: number;
@@ -378,6 +430,10 @@ export interface NPCEntity {
   kurtaColorHex?: number;
   skinColorHex?: number;
   weaponKind?: 'chappal' | 'laathi' | 'jhaadu';
+  slapstickKind?: 'laugh' | 'point' | 'bounce' | 'bonk' | 'wave';
+  actualSpeed?: number;
+  dodgeCooldown?: number;
+  bankTilt?: number;
 }
 
 export interface LPGCylinderEntity {

@@ -1,0 +1,11 @@
+{
+  "name": "Chappal Chaos 3D: Desi Mela & Meme Edition",
+  "short_name": "Chappal3D",
+  "description": "Fly through 5 Indian 3D worlds, throw crazy chappals, and climb the Mohalla Leaderboard!",
+  "start_url": "./",
+  "scope": "./",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "theme_color": "#101626",
+  "background_color": "#101626"
+}

@@ -5,7 +5,15 @@
 
 import React, { useEffect, useRef } from 'react';
 import { GameWorld } from './GameWorld';
-import { Landmark } from './types';
+import { getVehicleRadarSpec, isVehicleType } from './types';
+import {
+  getVillageRoadPolylines,
+  VILLAGE_BAGICHA,
+  VILLAGE_BAZAAR,
+  VILLAGE_CROP_FIELDS,
+  VILLAGE_LAKE,
+  VILLAGE_PLOWED_FIELDS,
+} from './villageLayout';
 
 interface MapModalProps {
   isOpen: boolean;
@@ -58,20 +66,131 @@ export const MapModal: React.FC<MapModalProps> = ({ isOpen, onClose, gameWorld }
         ctx.stroke();
       }
 
-      // Expanded streets / cross roads
-      ctx.fillStyle =
+      // Mode-specific patterned roads
+      const roadColor =
         gameWorld.mode === 'village' || gameWorld.mode === 'rainy'
           ? '#b45309'
           : gameWorld.mode === 'mela'
           ? '#6b21a8'
           : '#475569';
-      ctx.fillRect(center - 7 * scale, 0, 14 * scale, h);
-      ctx.fillRect(0, center - 7 * scale, w, 14 * scale);
-      if (gameWorld.mode === 'city' || gameWorld.mode === 'night' || gameWorld.mode === 'mela') {
+      ctx.fillStyle = roadColor;
+      ctx.strokeStyle = roadColor;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+
+      if (gameWorld.mode === 'village' || gameWorld.mode === 'rainy') {
+        if (gameWorld.mode === 'rainy') {
+          // Wet flowing monsoon tint over green grass
+          ctx.fillStyle = 'rgba(16, 185, 129, 0.22)';
+          ctx.fillRect(0, 0, w, h);
+        }
+
+        const cropColors: Record<string, string> = {
+          sarson: 'rgba(234, 179, 8, 0.45)',
+          gehu: 'rgba(245, 158, 11, 0.42)',
+          makka: 'rgba(132, 204, 22, 0.38)',
+          ganna: 'rgba(22, 163, 74, 0.46)',
+          dhan: 'rgba(34, 197, 94, 0.42)',
+        };
+        VILLAGE_CROP_FIELDS.forEach((cf) => {
+          ctx.fillStyle = cropColors[cf.kind] || 'rgba(34, 197, 94, 0.4)';
+          ctx.fillRect(center + (cf.x - cf.w / 2) * scale, center + (cf.z - cf.d / 2) * scale, cf.w * scale, cf.d * scale);
+        });
+
+        VILLAGE_PLOWED_FIELDS.forEach((pf) => {
+          ctx.fillStyle = 'rgba(120, 53, 15, 0.65)';
+          ctx.fillRect(center + (pf.x - pf.w / 2) * scale, center + (pf.z - pf.d / 2) * scale, pf.w * scale, pf.d * scale);
+        });
+
+        ctx.fillStyle = 'rgba(21, 128, 61, 0.5)';
+        ctx.fillRect(
+          center + (VILLAGE_BAGICHA.x - VILLAGE_BAGICHA.w / 2) * scale,
+          center + (VILLAGE_BAGICHA.z - VILLAGE_BAGICHA.d / 2) * scale,
+          VILLAGE_BAGICHA.w * scale,
+          VILLAGE_BAGICHA.d * scale
+        );
+
+        ctx.fillStyle = 'rgba(249, 115, 22, 0.62)';
+        ctx.fillRect(
+          center + (VILLAGE_BAZAAR.x - VILLAGE_BAZAAR.w / 2) * scale,
+          center + (VILLAGE_BAZAAR.z - VILLAGE_BAZAAR.d / 2) * scale,
+          VILLAGE_BAZAAR.w * scale,
+          VILLAGE_BAZAAR.d * scale
+        );
+
+        // Gaon Jheel / Pakka Talab Lake
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.68)';
+        ctx.beginPath();
+        ctx.ellipse(
+          center + VILLAGE_LAKE.x * scale,
+          center + VILLAGE_LAKE.z * scale,
+          VILLAGE_LAKE.rx * scale,
+          VILLAGE_LAKE.rz * scale,
+          0,
+          0,
+          Math.PI * 2
+        );
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(186, 230, 253, 0.7)';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+
+        // Winding (Tedhi-Medhi) Kachhi Sadak splines connecting every field & tola to Bazaar
+        ctx.strokeStyle = roadColor;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        getVillageRoadPolylines().forEach((road) => {
+          ctx.lineWidth = Math.max(2.5, road.width * scale);
+          ctx.beginPath();
+          road.points.forEach((pt, idx) => {
+            const rx = center + pt.x * scale;
+            const ry = center + pt.z * scale;
+            if (idx === 0) ctx.moveTo(rx, ry);
+            else ctx.lineTo(rx, ry);
+          });
+          ctx.stroke();
+        });
+      } else if (gameWorld.mode === 'mela') {
+        // Cross boulevards + Chowk ring + Square-ring inner & outer festival promenades
+        ctx.fillRect(center - 8 * scale, 0, 16 * scale, h);
+        ctx.fillRect(0, center - 8 * scale, w, 16 * scale);
+        ctx.lineWidth = 10 * scale;
+        ctx.strokeRect(center - 65 * scale, center - 65 * scale, 130 * scale, 130 * scale);
+        ctx.lineWidth = 8 * scale;
+        ctx.strokeRect(center - 112 * scale, center - 112 * scale, 224 * scale, 224 * scale);
+        ctx.lineWidth = 8 * scale;
+        ctx.beginPath();
+        ctx.arc(center, center, 16 * scale, 0, Math.PI * 2);
+        ctx.stroke();
+      } else {
+        // City / Night structured avenue grid + Chowk roundabout + junction plazas + Outer Ring
+        ctx.fillRect(center - 7 * scale, 0, 14 * scale, h);
+        ctx.fillRect(0, center - 7 * scale, w, 14 * scale);
         ctx.fillRect(center - 69 * scale, 0, 10 * scale, h);
         ctx.fillRect(center + 59 * scale, 0, 10 * scale, h);
         ctx.fillRect(0, center - 69 * scale, w, 10 * scale);
         ctx.fillRect(0, center + 59 * scale, w, 10 * scale);
+
+        // Outer ring avenue
+        ctx.lineWidth = 9 * scale;
+        ctx.strokeRect(center - 114 * scale, center - 114 * scale, 228 * scale, 228 * scale);
+
+        // Central Chowk roundabout & secondary corner roundabouts
+        ctx.lineWidth = 10 * scale;
+        ctx.beginPath();
+        ctx.arc(center, center, 20 * scale, 0, Math.PI * 2);
+        ctx.stroke();
+        [
+          [-64, -64],
+          [64, -64],
+          [-64, 64],
+          [64, 64],
+        ].forEach(([rx, rz]) => {
+          ctx.lineWidth = 6 * scale;
+          ctx.beginPath();
+          ctx.arc(center + rx * scale, center + rz * scale, 10 * scale, 0, Math.PI * 2);
+          ctx.stroke();
+        });
       }
 
       // Power-ups on map
@@ -133,16 +252,23 @@ export const MapModal: React.FC<MapModalProps> = ({ isOpen, onClose, gameWorld }
           ctx.lineWidth = 1.2;
           ctx.stroke();
         } else {
+          const isVeh = isVehicleType(npc.type);
+          const vSpec = isVeh ? getVehicleRadarSpec(npc.type) : null;
           ctx.fillStyle = npc.isAngry
             ? '#ff0055'
-            : npc.type === 'auto'
-            ? '#06d6a0'
+            : vSpec
+            ? vSpec.color
             : isCrowd
             ? 'rgba(245, 158, 11, 0.8)'
             : '#f59e0b';
           ctx.beginPath();
-          ctx.arc(nx, ny, npc.type === 'auto' ? 4.2 : isCrowd ? 1.8 : 2.8, 0, Math.PI * 2);
+          ctx.arc(nx, ny, vSpec ? vSpec.radius : isCrowd ? 1.8 : 2.8, 0, Math.PI * 2);
           ctx.fill();
+          if (vSpec) {
+            ctx.strokeStyle = '#1a1423';
+            ctx.lineWidth = 1;
+            ctx.stroke();
+          }
         }
       });
 
@@ -248,38 +374,12 @@ export const MapModal: React.FC<MapModalProps> = ({ isOpen, onClose, gameWorld }
 
 
 
-  const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const rect = canvas.getBoundingClientRect();
-    const clickX = ((e.clientX - rect.left) / rect.width) * canvas.width;
-    const clickY = ((e.clientY - rect.top) / rect.height) * canvas.height;
-
-    const w = canvas.width;
-    const center = w / 2;
-    const scale = w / (gameWorld.mapBound * 2.15);
-
-    const worldX = Math.max(-gameWorld.mapBound + 6, Math.min(gameWorld.mapBound - 6, (clickX - center) / scale));
-    const worldZ = Math.max(-gameWorld.mapBound + 6, Math.min(gameWorld.mapBound - 6, (clickY - center) / scale));
-
-    gameWorld.playerPos.x = worldX;
-    gameWorld.playerPos.z = worldZ;
-    gameWorld.playerPos.y = 8.5;
-    gameWorld.onToast?.('Udd ke nai jagah pahunch gaye! ✈️');
-    onClose();
-  };
-
-  const handleLandmarkClick = (lm: Landmark) => {
-    gameWorld.flyToLandmark(lm.id);
-    onClose();
-  };
-
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-black/75">
       <div className="w-full max-w-md bg-[#fff8e7] border-4 border-[#1a1423] rounded-2xl shadow-[0_12px_0_#1a1423] p-4 text-[#1a1423] text-center">
         <div className="flex items-center justify-between border-b-2 border-[#1a1423] pb-2 mb-2">
           <div className="text-lg font-black text-[#ff3b30] uppercase">
-            🗺️ Live Mohalla Map
+            🗺️ Live Mohalla Radar
           </div>
           <button
             onClick={onClose}
@@ -290,15 +390,14 @@ export const MapModal: React.FC<MapModalProps> = ({ isOpen, onClose, gameWorld }
         </div>
 
         <p className="text-[11px] font-bold text-[#5c4d7d] mb-2">
-          Kisi bhi jagah click karo wahan udne ke liye (Teleport Flight)!
+          Live Radar View — Har jagah khud ud ke jaana hoga (No Teleport)!
         </p>
 
         <canvas
           ref={canvasRef}
           width={380}
           height={380}
-          onClick={handleCanvasClick}
-          className="w-full aspect-square border-3 border-[#1a1423] rounded-xl cursor-crosshair mx-auto shadow-inner bg-slate-900"
+          className="w-full aspect-square border-3 border-[#1a1423] rounded-xl cursor-default mx-auto shadow-inner bg-slate-900 select-none"
         />
 
         <div className="mt-1.5 flex flex-wrap items-center justify-center gap-3 text-[10px] font-bold text-[#5c4d7d]">
@@ -307,17 +406,17 @@ export const MapModal: React.FC<MapModalProps> = ({ isOpen, onClose, gameWorld }
           <span>🥟 Samosa (+35 HP)</span>
         </div>
 
-        {/* Landmarks Quick Travel */}
+        {/* Landmarks Directory (Read-Only Fair Play) */}
         <div className="mt-2.5 max-h-28 overflow-y-auto grid grid-cols-2 sm:grid-cols-3 gap-1.5 pr-0.5">
           {gameWorld.landmarks.map((lm) => (
-            <button
+            <div
               key={lm.id}
-              onClick={() => handleLandmarkClick(lm)}
-              className="px-2 py-1 bg-white border-2 border-[#1a1423] rounded-lg text-[10.5px] font-black shadow-[0_2px_0_#1a1423] hover:bg-[#ffd166] cursor-pointer flex items-center gap-1 min-w-0"
+              title={lm.description}
+              className="px-2 py-1 bg-white/90 border-2 border-[#1a1423]/75 rounded-lg text-[10.5px] font-black flex items-center gap-1 min-w-0 select-none"
             >
               <span className="shrink-0">{lm.icon}</span>
               <span className="truncate">{lm.name}</span>
-            </button>
+            </div>
           ))}
         </div>
 

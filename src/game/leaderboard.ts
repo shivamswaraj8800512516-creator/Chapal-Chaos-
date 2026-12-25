@@ -4,12 +4,13 @@
  */
 
 import { getDailyModifier, getExclusiveDailyDesiTitle } from './dailyModifier';
-import { GameMode, GameStats, LeaderboardEntry } from './types';
-
-const LEADERBOARD_KEY = 'chappal_leaderboard_v1';
-const PLAYER_NAME_KEY = 'chappal_player_name_v1';
-const LEGACY_BEST_KEY = 'chappal_best_score';
-const MAX_ENTRIES = 20;
+import {
+  clearPersonalLeaderboard,
+  getActiveSave,
+  recordRunProgress,
+  savePlayerDisplayName,
+} from './saveSystem';
+import { GameStats, LeaderboardEntry } from './types';
 
 export interface FunnyRankTier {
   minScore: number;
@@ -36,102 +37,50 @@ export function getFunnyRankTitle(score: number): string {
 }
 
 export function getSavedPlayerName(): string {
-  try {
-    const saved = localStorage.getItem(PLAYER_NAME_KEY);
-    if (saved && saved.trim()) return saved.trim().slice(0, 18);
-  } catch {}
-  return 'Chappal Hero';
+  return getActiveSave().playerName || 'Chappal Hero';
 }
 
 export function savePlayerName(name: string): string {
-  const cleaned = name.trim().slice(0, 18) || 'Chappal Hero';
-  try {
-    localStorage.setItem(PLAYER_NAME_KEY, cleaned);
-  } catch {}
-  return cleaned;
+  return savePlayerDisplayName(name);
 }
 
 export function getLeaderboard(): LeaderboardEntry[] {
-  try {
-    const raw = localStorage.getItem(LEADERBOARD_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        return parsed
-          .filter((e) => e && typeof e.score === 'number')
-          .sort((a, b) => b.score - a.score)
-          .slice(0, MAX_ENTRIES);
-      }
-    }
-
-    // Migrate legacy best score on first load if present
-    const legacyBest = parseInt(localStorage.getItem(LEGACY_BEST_KEY) || '0', 10);
-    if (legacyBest > 0) {
-      const seeded: LeaderboardEntry[] = [
-        {
-          id: `legacy-${Date.now()}`,
-          playerName: getSavedPlayerName(),
-          score: legacyBest,
-          hits: Math.max(10, Math.round(legacyBest / 120)),
-          mapId: 'city' as GameMode,
-          level: 1,
-          mobEscapes: 0,
-          rankTitle: getFunnyRankTitle(legacyBest),
-          createdAt: Date.now(),
-        },
-      ];
-      localStorage.setItem(LEADERBOARD_KEY, JSON.stringify(seeded));
-      return seeded;
-    }
-  } catch {}
-  return [];
+  return [...getActiveSave().leaderboard];
 }
 
-export function recordLeaderboardScore(stats: GameStats, playerName?: string): LeaderboardEntry[] {
-  if (stats.score <= 0) return getLeaderboard();
-
-  const name = savePlayerName(playerName || getSavedPlayerName());
-  const current = getLeaderboard();
-
+export function recordLeaderboardScore(
+  stats: GameStats,
+  playerName?: string,
+  maxComboInRun: number = 0
+): LeaderboardEntry[] {
+  const name = playerName ? savePlayerDisplayName(playerName) : getSavedPlayerName();
   const dailyMod = stats.isDailyMode ? getDailyModifier() : null;
   const rankTitle = dailyMod
     ? getExclusiveDailyDesiTitle(stats.score, dailyMod)
     : getFunnyRankTitle(stats.score);
 
-  const entry: LeaderboardEntry = {
-    id: `run-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    playerName: name,
-    score: Math.round(stats.score),
-    hits: stats.hits,
-    mapId: stats.mapId,
-    level: stats.level,
-    mobEscapes: stats.mobEscapes,
-    rankTitle,
-    isDaily: stats.isDailyMode || undefined,
-    dailyModifierTitle: stats.isDailyMode ? stats.dailyModifierTitle || dailyMod?.title : undefined,
-    dailyMultiplier: stats.isDailyMode ? stats.dailyMultiplier : undefined,
-    createdAt: Date.now(),
-  };
+  const entry: LeaderboardEntry | null =
+    stats.score > 0
+      ? {
+          id: `run-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          playerName: name,
+          score: Math.round(stats.score),
+          hits: stats.hits,
+          mapId: stats.mapId,
+          level: stats.level,
+          mobEscapes: stats.mobEscapes,
+          rankTitle,
+          isDaily: stats.isDailyMode || undefined,
+          dailyModifierTitle: stats.isDailyMode ? stats.dailyModifierTitle || dailyMod?.title : undefined,
+          dailyMultiplier: stats.isDailyMode ? stats.dailyMultiplier : undefined,
+          createdAt: Date.now(),
+        }
+      : null;
 
-  const updated = [...current, entry]
-    .sort((a, b) => b.score - a.score)
-    .slice(0, MAX_ENTRIES);
-
-  try {
-    localStorage.setItem(LEADERBOARD_KEY, JSON.stringify(updated));
-    const topScore = updated[0]?.score ?? 0;
-    const prevBest = parseInt(localStorage.getItem(LEGACY_BEST_KEY) || '0', 10) || 0;
-    if (topScore > prevBest) {
-      localStorage.setItem(LEGACY_BEST_KEY, String(topScore));
-    }
-  } catch {}
-
-  return updated;
+  const updatedSave = recordRunProgress(stats, maxComboInRun, entry);
+  return [...updatedSave.leaderboard];
 }
 
 export function clearLeaderboard(): LeaderboardEntry[] {
-  try {
-    localStorage.removeItem(LEADERBOARD_KEY);
-  } catch {}
-  return [];
+  return clearPersonalLeaderboard();
 }

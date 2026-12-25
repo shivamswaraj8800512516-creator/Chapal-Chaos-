@@ -328,7 +328,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
               </button>
             )
           ) : (
-            <span className="text-xs font-semibold text-[#5c4d7d]">Local Storage Ready</span>
+            <span className="text-xs font-semibold text-[#5c4d7d]">Personal Save Active</span>
           )}
 
           <button
