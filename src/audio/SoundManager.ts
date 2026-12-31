@@ -1911,6 +1911,49 @@ class SoundManager {
     osc.stop(t + 0.2);
   }
 
+  public playWaterSplash(intensity: number = 1.0) {
+    if (this.isMuted || !this.canPlay('waterSplash', 110)) return;
+    const out = this.getOutputNode();
+    if (!out || !this.ctx) return;
+    const t = this.ctx.currentTime;
+    const vol = Math.max(0.14, Math.min(0.45, 0.26 * intensity));
+
+    // 1. Crisp water spray noise burst
+    const nBuf = this.createNoiseBuffer(0.22, 'white');
+    if (nBuf) {
+      const nSrc = this.ctx.createBufferSource();
+      nSrc.buffer = nBuf;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(1950, t);
+      bp.frequency.exponentialRampToValueAtTime(520, t + 0.2);
+      bp.Q.setValueAtTime(0.95, t);
+      const ng = this.ctx.createGain();
+      ng.gain.setValueAtTime(vol, t);
+      ng.gain.exponentialRampToValueAtTime(0.001, t + 0.21);
+      nSrc.connect(bp);
+      bp.connect(ng);
+      ng.connect(out);
+      nSrc.start(t);
+      nSrc.stop(t + 0.22);
+    }
+
+    // 2. Resonant liquid bubble plink (chup-bloop!)
+    const bubble = this.ctx.createOscillator();
+    const bg = this.ctx.createGain();
+    bubble.type = 'sine';
+    const baseF = 290 + Math.random() * 140;
+    bubble.frequency.setValueAtTime(baseF, t + 0.02);
+    bubble.frequency.exponentialRampToValueAtTime(baseF * 2.25, t + 0.13);
+    bg.gain.setValueAtTime(0.001, t + 0.02);
+    bg.gain.linearRampToValueAtTime(vol * 0.65, t + 0.045);
+    bg.gain.exponentialRampToValueAtTime(0.001, t + 0.15);
+    bubble.connect(bg);
+    bg.connect(out);
+    bubble.start(t + 0.02);
+    bubble.stop(t + 0.16);
+  }
+
   public playBlueZoneTick() {
     if (this.isMuted || !this.canPlay('blueZone', 700)) return;
     const out = this.getOutputNode();

@@ -34,33 +34,33 @@ export const GRAPHICS_PRESETS: Record<GraphicsQuality, QualityPreset> = {
     pixelRatioCap: 1.0,
     shadowsEnabled: false,
     shadowMapSize: 0,
-    shadowFrustum: 48,
+    shadowFrustum: 44,
     shadowRadius: 1,
     bloomEnabled: false,
-    bloomScale: 0.5,
+    bloomScale: 0.25,
     colorGradingEnabled: false,
     volumetricRays: false,
-    foliageMultiplier: 0.35,
-    particlePoolSize: 100,
-    terrainSegments: 28,
+    foliageMultiplier: 0.36,
+    particlePoolSize: 90,
+    terrainSegments: 22,
     waterWaveOctaves: 1,
   },
   medium: {
     id: 'medium',
     label: 'Medium (Mobile Balanced)',
     shortLabel: 'MED',
-    pixelRatioCap: 1.5,
+    pixelRatioCap: 1.25,
     shadowsEnabled: true,
     shadowMapSize: 1024,
-    shadowFrustum: 56,
-    shadowRadius: 1.8,
-    bloomEnabled: true,
-    bloomScale: 0.5,
+    shadowFrustum: 54,
+    shadowRadius: 1.5,
+    bloomEnabled: false,
+    bloomScale: 0.25,
     colorGradingEnabled: true,
     volumetricRays: true,
-    foliageMultiplier: 0.72,
-    particlePoolSize: 180,
-    terrainSegments: 42,
+    foliageMultiplier: 0.62,
+    particlePoolSize: 145,
+    terrainSegments: 32,
     waterWaveOctaves: 2,
   },
   high: {
@@ -71,17 +71,25 @@ export const GRAPHICS_PRESETS: Record<GraphicsQuality, QualityPreset> = {
     shadowsEnabled: true,
     shadowMapSize: 2048,
     shadowFrustum: 76,
-    shadowRadius: 2.2,
+    shadowRadius: 1.95,
     bloomEnabled: true,
-    bloomScale: 0.75,
+    bloomScale: 0.32,
     colorGradingEnabled: true,
     volumetricRays: true,
-    foliageMultiplier: 1.0,
+    foliageMultiplier: 1.15,
     particlePoolSize: 260,
-    terrainSegments: 56,
-    waterWaveOctaves: 3,
+    terrainSegments: 54,
+    waterWaveOctaves: 4,
   },
 };
+
+export function isMobileBrowser(): boolean {
+  if (typeof window === 'undefined') return false;
+  return (
+    Boolean(window.matchMedia?.('(pointer: coarse)').matches) ||
+    /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '')
+  );
+}
 
 const STORAGE_KEY = 'chappal_graphics_quality';
 
@@ -89,9 +97,7 @@ export function detectDefaultQuality(isSoftwareGl: boolean): GraphicsQuality {
   if (isSoftwareGl) return 'low';
   if (typeof window === 'undefined') return 'medium';
 
-  const isMobile =
-    window.matchMedia?.('(pointer: coarse)').matches ||
-    /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+  const isMobile = isMobileBrowser();
   const lowMem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
   const cores = navigator.hardwareConcurrency || 4;
 

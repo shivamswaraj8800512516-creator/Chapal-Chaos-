@@ -201,8 +201,9 @@ export function buildRainyMudPatches(
         map,
         transparent: true,
         opacity: 0.94,
-        roughness: 0.54, // Subtle wet sheen without white mirror glare
-        metalness: 0.06,
+        roughness: 0.24,
+        metalness: 0.14,
+        envMapIntensity: 0.72,
         depthWrite: false,
       })
   );
@@ -222,7 +223,7 @@ export function buildRainyMudPatches(
     // Encourage patches along roadsides & walking areas, and avoid overlapping the center of Bazaar stalls
     const dRoad = distanceToNearestVillageRoad(x, z);
     if (Math.abs(x - VILLAGE_BAZAAR.x) < 12 && Math.abs(z - VILLAGE_BAZAAR.z) < 9) continue;
-    if (dRoad < -1.5) continue; // Don't fully bury the middle of kachhi road crown
+    if (dRoad < -0.35) continue; // Keep center khanja brickwork visible; pool rain mud along edges/ditches
 
     const tooClose = patches.some((p) => Math.hypot(p.x - x, p.z - z) < p.r + 6.5);
     if (tooClose) continue;
@@ -237,6 +238,31 @@ export function buildRainyMudPatches(
     scene.add(mesh);
 
     patches.push({ x, z, r, hasPuddle: attempt % 2 === 0 });
+
+    // Reflective real-time rainwater puddle pool sitting cleanly on major mud patches!
+    if (attempt % 2 === 0) {
+      const puddleW = r * (1.28 + (attempt % 3) * 0.16);
+      const puddleH = r * (1.02 + ((attempt + 1) % 3) * 0.14);
+      const puddle = new THREE.Mesh(
+        new THREE.CircleGeometry(1, 20),
+        new THREE.MeshStandardMaterial({
+          color: 0x1e404d,
+          roughness: 0.06,
+          metalness: 0.35,
+          transparent: true,
+          opacity: 0.86,
+          depthWrite: false,
+        })
+      );
+      puddle.rotation.x = -Math.PI / 2;
+      puddle.rotation.z = (attempt * 1.37) % (Math.PI * 2);
+      puddle.scale.set(puddleW, puddleH, 1);
+      puddle.position.set(x, dRoad < 1.2 ? 0.181 : 0.095, z);
+      puddle.renderOrder = 4;
+      puddle.userData.isWaterSurface = true;
+      puddle.userData.waterStyle = 'puddle';
+      scene.add(puddle);
+    }
   }
 
   // Add subtle wet roadside mud puddles right near the Bazaar & Chaupal entry walkways
@@ -247,14 +273,40 @@ export function buildRainyMudPatches(
     { x: 24, z: -20, r: 3.6 },
     { x: -42, z: -12, r: 4.2 },
     { x: 42, z: -18, r: 3.8 },
+    { x: 0, z: 10, r: 4.4 },
+    { x: -10, z: -16, r: 3.9 },
+    { x: 12, z: -4, r: 3.6 },
+    { x: 34, z: 22, r: 4.0 },
   ].forEach((sp, i) => {
     const m = new THREE.Mesh(geo, mats[i % mats.length]);
     m.rotation.x = -Math.PI / 2;
     m.rotation.z = i * 1.1;
     m.scale.set(sp.r * 2.1, sp.r * 1.8, 1);
-    m.position.set(sp.x, 0.178, sp.z);
+    m.position.set(sp.x, 0.174, sp.z);
     m.renderOrder = 3;
     scene.add(m);
+
+    // Mirror-reflective roadside puddle surface over mud hollow
+    const puddle = new THREE.Mesh(
+      new THREE.CircleGeometry(1, 22),
+      new THREE.MeshStandardMaterial({
+        color: 0x1d3f4c,
+        roughness: 0.06,
+        metalness: 0.35,
+        transparent: true,
+        opacity: 0.88,
+        depthWrite: false,
+      })
+    );
+    puddle.rotation.x = -Math.PI / 2;
+    puddle.rotation.z = i * 1.1;
+    puddle.scale.set(sp.r * 1.32, sp.r * 1.06, 1);
+    puddle.position.set(sp.x, 0.181, sp.z);
+    puddle.renderOrder = 4;
+    puddle.userData.isWaterSurface = true;
+    puddle.userData.waterStyle = 'puddle';
+    scene.add(puddle);
+
     patches.push({ x: sp.x, z: sp.z, r: sp.r, hasPuddle: true });
   });
 
@@ -321,12 +373,12 @@ export function createRainyAtmosphere(
   const rippleCount = Math.max(18, Math.round(44 * pScale));
   const splashCount = Math.max(14, Math.round(30 * pScale));
 
-  const rippleGeo = new THREE.RingGeometry(0.32, 0.44, 14);
+  const rippleGeo = new THREE.RingGeometry(0.22, 0.29, 16);
   rippleGeo.rotateX(-Math.PI / 2);
   const rippleMat = new THREE.MeshBasicMaterial({
-    color: 0xbcd8eb,
+    color: 0xcbe4f5,
     transparent: true,
-    opacity: 0.48,
+    opacity: 0.42,
     depthWrite: false,
     side: THREE.DoubleSide,
   });
@@ -335,13 +387,15 @@ export function createRainyAtmosphere(
   rippleInst.frustumCulled = false;
   scene.add(rippleInst);
 
-  const splashGeo = new THREE.ConeGeometry(0.11, 0.36, 5);
-  splashGeo.translate(0, 0.18, 0);
+  // Delicate open raindrop splash crown instead of chunky solid cones
+  const splashGeo = new THREE.CylinderGeometry(0.16, 0.04, 0.15, 7, 1, true);
+  splashGeo.translate(0, 0.075, 0);
   const splashMat = new THREE.MeshBasicMaterial({
-    color: 0xc2def0,
+    color: 0xd6ecfa,
     transparent: true,
-    opacity: 0.46,
+    opacity: 0.36,
     depthWrite: false,
+    side: THREE.DoubleSide,
   });
   const splashInst = new THREE.InstancedMesh(splashGeo, splashMat, splashCount);
   splashInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);

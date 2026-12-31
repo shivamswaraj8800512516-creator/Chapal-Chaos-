@@ -8,7 +8,6 @@ import * as THREE from 'three';
 import { soundManager } from '../audio/SoundManager';
 import { isFullscreenActive, toggleGameFullscreen } from './fullscreen';
 import { GameWorld } from './GameWorld';
-import { GRAPHICS_PRESETS, GraphicsQuality, nextGraphicsQuality } from './graphicsQuality';
 import { CameraMode, GameMode, GameStats, getVehicleRadarSpec, isVehicleType, MAPS, WeaponType } from './types';
 import {
   getVillageRoadPolylines,
@@ -24,7 +23,6 @@ interface HUDProps {
   stats: GameStats;
   mode: GameMode;
   onBackToMenu: () => void;
-  onOpenLeaderboard: () => void;
   onOpenMap: () => void;
   onSelectMode: (mode: GameMode) => void;
   onRestart: () => void;
@@ -35,7 +33,6 @@ export const HUD: React.FC<HUDProps> = ({
   stats,
   mode,
   onBackToMenu,
-  onOpenLeaderboard,
   onOpenMap,
   onSelectMode,
   onRestart,
@@ -58,9 +55,7 @@ export const HUD: React.FC<HUDProps> = ({
   const [rocketDisabled, setRocketDisabled] = useState(0);
   const [tripleUses, setTripleUses] = useState(0);
   const [tripleDisabled, setTripleDisabled] = useState(0);
-  const [isMuted, setIsMuted] = useState(soundManager.getMuted());
   const [isFullscreen, setIsFullscreen] = useState(isFullscreenActive());
-  const [quality, setQuality] = useState<GraphicsQuality>(gameWorld?.getGraphicsQuality() ?? 'medium');
   const [cameraMode, setCameraMode] = useState<CameraMode>('third');
   const [activePowerLabel, setActivePowerLabel] = useState<string | null>(null);
   const [activePowerTime, setActivePowerTime] = useState(0);
@@ -81,6 +76,10 @@ export const HUD: React.FC<HUDProps> = ({
   const minimapCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const joystickRef = useRef<HTMLDivElement | null>(null);
   const joyKnobRef = useRef<HTMLDivElement | null>(null);
+  const joyIconRef = useRef<HTMLSpanElement | null>(null);
+  const joyHeadingRef = useRef<HTMLDivElement | null>(null);
+  const joyFlashTimerRef = useRef<number | null>(null);
+  const [joyStraightened, setJoyStraightened] = useState(false);
   const toastTimeoutRef = useRef<number | null>(null);
 
   // Track browser fullscreen changes
@@ -99,8 +98,6 @@ export const HUD: React.FC<HUDProps> = ({
     soundManager.onMemePlayed = undefined;
 
     if (!gameWorld) return;
-    setQuality(gameWorld.getGraphicsQuality());
-    gameWorld.onQualityChange = (q) => setQuality(q);
 
     gameWorld.onToast = (msg, alert = false) => {
       setToast(msg);
@@ -140,7 +137,7 @@ export const HUD: React.FC<HUDProps> = ({
     };
   }, [gameWorld]);
 
-  // Minimap & 3D Projector Animation Loop
+  // Minimap & 3D Projector Animation Loop (throttled state diffs to prevent 60fps React re-render storms)
   useEffect(() => {
     if (!gameWorld) return;
 
@@ -148,26 +145,79 @@ export const HUD: React.FC<HUDProps> = ({
     const miniCanvas = minimapCanvasRef.current;
     const miniCtx = miniCanvas?.getContext('2d');
     const projVector = new THREE.Vector3();
+    let lastOverlaySync = 0;
+    let lastBubbleSig = '';
+    let lastPopupSig = '';
+    let lastHeadingText = '';
 
-    const loop = () => {
-      setHp(Math.ceil(gameWorld.playerHealth));
-      setBombCd(Math.ceil(gameWorld.bombCooldown));
-      setBombVisibleTime(Math.ceil(gameWorld.bombVisibleTimer));
-      setRocketUses(gameWorld.rocketUses);
-      setRocketDisabled(Math.ceil(gameWorld.rocketDisabledTimer));
-      setTripleUses(gameWorld.tripleUses);
-      setTripleDisabled(Math.ceil(gameWorld.tripleDisabledTimer));
-      setActiveWeapon(gameWorld.activeWeapon);
-      setCameraMode(gameWorld.cameraMode);
-      setIsBlackout(gameWorld.isBlackout);
-      setIsDustStorm(gameWorld.isDustStorm);
-      setSpeedTimer(Math.ceil(gameWorld.speedBoostTimer));
-      setShieldTimer(Math.ceil(gameWorld.shieldTimer));
-      setFeverTimer(Math.ceil(gameWorld.feverTimer));
-      setActivePowerLabel(gameWorld.activePowerLabel);
-      setActivePowerTime(Math.ceil(gameWorld.activePowerTime));
-      setIsZeroGravity(gameWorld.isZeroGravity);
-      setOutsideBlueZone(gameWorld.outsideBlueZone);
+    const prev = {
+      hp: -1,
+      bombCd: -1,
+      bombVis: -1,
+      rUses: -1,
+      rDis: -1,
+      tUses: -1,
+      tDis: -1,
+      weapon: '' as string,
+      cam: '' as string,
+      blackout: false,
+      dust: false,
+      spd: -1,
+      shd: -1,
+      fev: -1,
+      powLbl: null as string | null,
+      powTime: -1,
+      zg: false,
+      outBz: false,
+    };
+
+    const loop = (now: number = performance.now()) => {
+      const nextHp = Math.ceil(gameWorld.playerHealth);
+      if (nextHp !== prev.hp) { prev.hp = nextHp; setHp(nextHp); }
+      const nextBombCd = Math.ceil(gameWorld.bombCooldown);
+      if (nextBombCd !== prev.bombCd) { prev.bombCd = nextBombCd; setBombCd(nextBombCd); }
+      const nextBombVis = Math.ceil(gameWorld.bombVisibleTimer);
+      if (nextBombVis !== prev.bombVis) { prev.bombVis = nextBombVis; setBombVisibleTime(nextBombVis); }
+      if (gameWorld.rocketUses !== prev.rUses) { prev.rUses = gameWorld.rocketUses; setRocketUses(gameWorld.rocketUses); }
+      const nextRDis = Math.ceil(gameWorld.rocketDisabledTimer);
+      if (nextRDis !== prev.rDis) { prev.rDis = nextRDis; setRocketDisabled(nextRDis); }
+      if (gameWorld.tripleUses !== prev.tUses) { prev.tUses = gameWorld.tripleUses; setTripleUses(gameWorld.tripleUses); }
+      const nextTDis = Math.ceil(gameWorld.tripleDisabledTimer);
+      if (nextTDis !== prev.tDis) { prev.tDis = nextTDis; setTripleDisabled(nextTDis); }
+      if (gameWorld.activeWeapon !== prev.weapon) { prev.weapon = gameWorld.activeWeapon; setActiveWeapon(gameWorld.activeWeapon); }
+      if (gameWorld.cameraMode !== prev.cam) { prev.cam = gameWorld.cameraMode; setCameraMode(gameWorld.cameraMode); }
+      if (gameWorld.isBlackout !== prev.blackout) { prev.blackout = gameWorld.isBlackout; setIsBlackout(gameWorld.isBlackout); }
+      if (gameWorld.isDustStorm !== prev.dust) { prev.dust = gameWorld.isDustStorm; setIsDustStorm(gameWorld.isDustStorm); }
+      const nextSpd = Math.ceil(gameWorld.speedBoostTimer);
+      if (nextSpd !== prev.spd) { prev.spd = nextSpd; setSpeedTimer(nextSpd); }
+      const nextShd = Math.ceil(gameWorld.shieldTimer);
+      if (nextShd !== prev.shd) { prev.shd = nextShd; setShieldTimer(nextShd); }
+      const nextFev = Math.ceil(gameWorld.feverTimer);
+      if (nextFev !== prev.fev) { prev.fev = nextFev; setFeverTimer(nextFev); }
+      if (gameWorld.activePowerLabel !== prev.powLbl) { prev.powLbl = gameWorld.activePowerLabel; setActivePowerLabel(gameWorld.activePowerLabel); }
+      const nextPowT = Math.ceil(gameWorld.activePowerTime);
+      if (nextPowT !== prev.powTime) { prev.powTime = nextPowT; setActivePowerTime(nextPowT); }
+      if (gameWorld.isZeroGravity !== prev.zg) { prev.zg = gameWorld.isZeroGravity; setIsZeroGravity(gameWorld.isZeroGravity); }
+      if (gameWorld.outsideBlueZone !== prev.outBz) { prev.outBz = gameWorld.outsideBlueZone; setOutsideBlueZone(gameWorld.outsideBlueZone); }
+
+      // Update live compass heading directly on DOM ref (only writes on change)
+      const hEl = joyHeadingRef.current;
+      if (hEl && !hEl.dataset.flash) {
+        const deg = Math.round(((gameWorld.currentHeadingDeg % 360) + 360) % 360);
+        const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+        const cardinal = dirs[Math.round(deg / 45) % 8];
+        const nextText = `▲ ${cardinal} · ${deg}°`;
+        if (nextText !== lastHeadingText) {
+          lastHeadingText = nextText;
+          hEl.textContent = nextText;
+        }
+      }
+
+      if (now - lastOverlaySync < 50) {
+        animId = requestAnimationFrame(loop);
+        return;
+      }
+      lastOverlaySync = now;
 
       // Minimap
       if (miniCanvas && miniCtx) {
@@ -201,6 +251,7 @@ export const HUD: React.FC<HUDProps> = ({
             makka: 'rgba(132, 204, 22, 0.42)',
             ganna: 'rgba(22, 163, 74, 0.48)',
             dhan: 'rgba(34, 197, 94, 0.45)',
+            kela: 'rgba(101, 163, 13, 0.5)',
           };
           VILLAGE_CROP_FIELDS.forEach((cf) => {
             miniCtx.fillStyle = fieldColors[cf.kind] || 'rgba(34, 197, 94, 0.4)';
@@ -416,7 +467,11 @@ export const HUD: React.FC<HUDProps> = ({
         const tooClose = spacedBubbles.some((prev) => Math.hypot(prev.x - c.x, prev.y - c.y) < 110);
         if (!tooClose) spacedBubbles.push(c);
       }
-      setBubbles(spacedBubbles);
+      const nextBubbleSig = spacedBubbles.map((b) => `${b.id}:${Math.round(b.x)},${Math.round(b.y)}:${b.text}`).join('|');
+      if (nextBubbleSig !== lastBubbleSig) {
+        lastBubbleSig = nextBubbleSig;
+        setBubbles(spacedBubbles);
+      }
 
       // 3D Floating Score Popups (clamped safely)
       const activePopups: Array<{ id: number; text: string; x: number; y: number; color: string }> = [];
@@ -429,25 +484,57 @@ export const HUD: React.FC<HUDProps> = ({
           activePopups.push({ id: ft.id, text: ft.text, x: sx, y: sy, color: ft.color });
         }
       });
-      setPopups(activePopups.slice(0, 8));
+      const slicedPopups = activePopups.slice(0, 8);
+      const nextPopupSig = slicedPopups.map((p) => `${p.id}:${Math.round(p.x)},${Math.round(p.y)}`).join('|');
+      if (nextPopupSig !== lastPopupSig) {
+        lastPopupSig = nextPopupSig;
+        setPopups(slicedPopups);
+      }
 
       animId = requestAnimationFrame(loop);
     };
 
-    loop();
+    animId = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(animId);
   }, [gameWorld]);
 
-  // Interactive Virtual Joystick (Stable Multi-Touch & Progressive Curve)
+  // Interactive Virtual Joystick (Heading-Aligned, Multi-Touch & Auto-Straighten on Release)
   useEffect(() => {
     const joy = joystickRef.current;
     const knob = joyKnobRef.current;
+    const icon = joyIconRef.current;
     if (!joy || !knob || !gameWorld) return;
 
     let activePointerId: number | null = null;
     let centerX = 0;
     let centerY = 0;
     let maxDist = 48;
+    let didSteerTurn = false;
+
+    const resetKnobStraight = (flashStraight: boolean) => {
+      knob.style.transition = 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1)';
+      knob.style.transform = 'translate(0px, 0px)';
+      if (icon) {
+        icon.style.transition = 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1)';
+        icon.style.transform = 'rotate(0deg)';
+      }
+
+      if (flashStraight) {
+        setJoyStraightened(true);
+        const hEl = joyHeadingRef.current;
+        if (hEl) {
+          hEl.dataset.flash = '1';
+          hEl.textContent = '✓ STRAIGHT';
+        }
+        if (joyFlashTimerRef.current !== null) window.clearTimeout(joyFlashTimerRef.current);
+        joyFlashTimerRef.current = window.setTimeout(() => {
+          setJoyStraightened(false);
+          const el = joyHeadingRef.current;
+          if (el) delete el.dataset.flash;
+          joyFlashTimerRef.current = null;
+        }, 700);
+      }
+    };
 
     const updateFromPointer = (clientX: number, clientY: number) => {
       const dx = clientX - centerX;
@@ -457,35 +544,58 @@ export const HUD: React.FC<HUDProps> = ({
       const clampedDist = Math.min(dist, maxDist);
       const rawNorm = clampedDist / maxDist;
 
-      // Wide deadzone (0.18) + smooth 1.9 exponent curve prevents twitchy overshooting
-      const deadzone = 0.18;
+      // Rotate knob arrow to match thumb drag direction (0deg = straight ahead / up)
+      const deg = (angle * 180) / Math.PI + 90;
+
+      // Wide deadzone (0.16) + smooth 1.85 exponent curve prevents twitchy overshooting
+      const deadzone = 0.16;
       if (rawNorm <= deadzone) {
+        knob.style.transition = 'none';
         knob.style.transform = `translate(${Math.cos(angle) * clampedDist * 0.25}px, ${Math.sin(angle) * clampedDist * 0.25}px)`;
+        if (icon) {
+          icon.style.transition = 'none';
+          icon.style.transform = 'rotate(0deg)';
+        }
         gameWorld.touchMove = { x: 0, y: 0 };
         return;
       }
 
       const norm = (rawNorm - deadzone) / (1 - deadzone);
-      const scaled = Math.pow(norm, 1.9) * 0.88;
+      const scaled = Math.pow(norm, 1.85) * 0.92;
       const kx = Math.cos(angle) * clampedDist;
       const ky = Math.sin(angle) * clampedDist;
 
+      const moveX = Math.cos(angle) * scaled;
+      const moveY = Math.sin(angle) * scaled;
+      if (Math.abs(moveX) > 0.12) didSteerTurn = true;
+
+      knob.style.transition = 'none';
       knob.style.transform = `translate(${kx}px, ${ky}px)`;
-      gameWorld.touchMove = {
-        x: Math.cos(angle) * scaled,
-        y: Math.sin(angle) * scaled,
-      };
+      if (icon) {
+        icon.style.transition = 'none';
+        icon.style.transform = `rotate(${deg.toFixed(1)}deg)`;
+      }
+      gameWorld.touchMove = { x: moveX, y: moveY };
     };
 
     const onPointerDown = (e: PointerEvent) => {
       if (activePointerId !== null) return;
       soundManager.unlock();
       activePointerId = e.pointerId;
+      didSteerTurn = false;
+      setJoyStraightened(false);
+      const hEl = joyHeadingRef.current;
+      if (hEl) delete hEl.dataset.flash;
+      if (joyFlashTimerRef.current !== null) {
+        window.clearTimeout(joyFlashTimerRef.current);
+        joyFlashTimerRef.current = null;
+      }
       try { joy.setPointerCapture(e.pointerId); } catch {}
       const rect = joy.getBoundingClientRect();
       centerX = rect.left + rect.width / 2;
       centerY = rect.top + rect.height / 2;
       maxDist = Math.max(46, rect.width * 0.42);
+      gameWorld.setJoystickActive(true);
       updateFromPointer(e.clientX, e.clientY);
     };
 
@@ -498,8 +608,9 @@ export const HUD: React.FC<HUDProps> = ({
       if (activePointerId === null || e.pointerId !== activePointerId) return;
       activePointerId = null;
       try { joy.releasePointerCapture(e.pointerId); } catch {}
-      knob.style.transform = 'translate(0px, 0px)';
-      gameWorld.touchMove = { x: 0, y: 0 };
+      gameWorld.setJoystickActive(false);
+      resetKnobStraight(didSteerTurn);
+      didSteerTurn = false;
     };
 
     joy.addEventListener('pointerdown', onPointerDown);
@@ -508,17 +619,16 @@ export const HUD: React.FC<HUDProps> = ({
     joy.addEventListener('pointercancel', onPointerUp);
 
     return () => {
+      if (joyFlashTimerRef.current !== null) {
+        window.clearTimeout(joyFlashTimerRef.current);
+        joyFlashTimerRef.current = null;
+      }
       joy.removeEventListener('pointerdown', onPointerDown);
       joy.removeEventListener('pointermove', onPointerMove);
       joy.removeEventListener('pointerup', onPointerUp);
       joy.removeEventListener('pointercancel', onPointerUp);
     };
   }, [gameWorld]);
-
-  const toggleSound = () => {
-    const next = soundManager.toggleMute();
-    setIsMuted(next);
-  };
 
   const formatTimer = (sec: number) => {
     const clamped = Math.max(0, Math.ceil(sec));
@@ -753,17 +863,9 @@ export const HUD: React.FC<HUDProps> = ({
             </div>
           </div>
 
-          {/* Top-Right Cluster: Compact Action Grid + Translucent Minimap */}
+          {/* Top-Right Cluster: Clean Match-Only Actions + Translucent Minimap */}
           <div className="flex flex-col items-end gap-1 pointer-events-auto shrink-0">
-            <div className="grid grid-cols-3 sm:flex items-center gap-1">
-              <button
-                onClick={onOpenLeaderboard}
-                className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg border border-white/85 bg-[#ffd166]/95 text-[#1a1423] flex items-center justify-center text-xs sm:text-sm shadow hover:scale-105 cursor-pointer"
-                title="High Score Leaderboard [L]"
-              >
-                🏆
-              </button>
-
+            <div className="flex items-center gap-1">
               <button
                 onClick={onBackToMenu}
                 className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg border border-white/85 bg-[#0e0a1a]/85 text-[#ffd166] flex items-center justify-center text-xs sm:text-sm shadow hover:bg-[#1a1423] hover:scale-105 cursor-pointer"
@@ -782,33 +884,11 @@ export const HUD: React.FC<HUDProps> = ({
               </button>
 
               <button
-                onClick={toggleSound}
-                className={`w-7 h-7 sm:w-8 sm:h-8 rounded-lg border border-white/85 bg-[#0e0a1a]/80 text-white flex items-center justify-center text-xs sm:text-sm shadow hover:bg-[#1a1423] cursor-pointer ${
-                  isMuted ? 'opacity-45' : ''
-                }`}
-                title="Mute / Unmute All Audio"
-              >
-                {isMuted ? '🔇' : '🔊'}
-              </button>
-
-              <button
                 onClick={onOpenMap}
                 className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg border border-white/85 bg-[#0e0a1a]/80 text-white flex items-center justify-center text-xs sm:text-sm shadow hover:bg-[#1a1423] cursor-pointer"
                 title="Full Map [M]"
               >
                 🗺️
-              </button>
-
-              <button
-                onClick={() => {
-                  const next = nextGraphicsQuality(quality);
-                  setQuality(next);
-                  gameWorld?.setGraphicsQuality(next);
-                }}
-                className="px-1.5 h-7 sm:h-8 rounded-lg border border-white/85 bg-[#0e0a1a]/80 text-[#ffd166] flex items-center justify-center text-[9px] sm:text-[10px] font-extrabold shadow hover:bg-[#1a1423] cursor-pointer"
-                title={`Graphics: ${GRAPHICS_PRESETS[quality].label} (Click to switch)`}
-              >
-                ✨{GRAPHICS_PRESETS[quality].shortLabel}
               </button>
 
               <button
@@ -902,24 +982,51 @@ export const HUD: React.FC<HUDProps> = ({
 
           {/* BOTTOM CONTROLS ROW: Raised Virtual Joystick + Non-Clipped Action Buttons */}
           <div className="flex items-end justify-between gap-2 w-full min-w-0">
-            {/* Interactive Virtual Joystick (Raised higher into thumb zone on mobile) */}
+            {/* Interactive Virtual Joystick (Heading-aligned straight ahead with auto-straighten on release!) */}
             <div className="pointer-events-auto flex flex-col items-center gap-1 select-none shrink-0 mb-12 ml-1 sm:mb-0 sm:ml-0">
               <div
                 ref={joystickRef}
-                className="relative w-24 h-24 sm:w-28 sm:h-28 rounded-full bg-[#0e0a1a]/75 border-[3px] border-[#ffd166]/90 shadow-xl touch-none cursor-grab active:cursor-grabbing flex items-center justify-center"
-                title="Drag joystick or use WASD / Arrows"
+                className={`relative w-24 h-24 sm:w-28 sm:h-28 rounded-full bg-[#0e0a1a]/75 border-[3px] shadow-xl touch-none cursor-grab active:cursor-grabbing flex items-center justify-center transition-colors duration-200 ${
+                  joyStraightened
+                    ? 'border-[#38bdf8] shadow-[0_0_16px_rgba(56,189,248,0.65)]'
+                    : 'border-[#ffd166]/90'
+                }`}
+                title="Drag to steer · Release to lock straight ahead"
               >
-                <div className="absolute w-full h-[1.5px] bg-white/20 pointer-events-none" />
-                <div className="absolute h-full w-[1.5px] bg-white/20 pointer-events-none" />
+                {/* Forward alignment guide arrow (always represents straight ahead along your current direction) */}
+                <span
+                  className={`absolute -top-2.5 text-[11px] font-black pointer-events-none transition-colors duration-200 drop-shadow ${
+                    joyStraightened ? 'text-[#38bdf8]' : 'text-[#ffd166]'
+                  }`}
+                >
+                  ▲
+                </span>
+                <div className="absolute w-full h-[1.5px] bg-white/15 pointer-events-none" />
+                <div className="absolute h-full w-[1.5px] bg-white/15 pointer-events-none" />
+                <div className="absolute top-0 bottom-1/2 w-[2px] bg-gradient-to-t from-[#ffd166]/45 to-transparent pointer-events-none" />
                 <div
                   ref={joyKnobRef}
-                  className="w-10 h-10 sm:w-12 sm:h-12 rounded-full bg-[#ffd166] border-2 border-[#1a1423] shadow-md pointer-events-none flex items-center justify-center text-base sm:text-lg"
+                  className={`w-10 h-10 sm:w-12 sm:h-12 rounded-full border-2 border-[#1a1423] shadow-md pointer-events-none flex items-center justify-center transition-colors duration-200 ${
+                    joyStraightened ? 'bg-[#38bdf8]' : 'bg-[#ffd166]'
+                  }`}
                 >
-                  ✈️
+                  <span
+                    ref={joyIconRef}
+                    className="text-[#1a1423] font-black text-lg sm:text-xl leading-none select-none inline-block"
+                  >
+                    ▲
+                  </span>
                 </div>
               </div>
-              <div className="px-2 py-0.5 rounded bg-[#0e0a1a]/75 border border-white/40 text-[#ffd166] text-[9px] font-extrabold uppercase tracking-wider pointer-events-none">
-                Move
+              <div
+                ref={joyHeadingRef}
+                className={`px-2 py-0.5 rounded bg-[#0e0a1a]/80 border text-[9px] font-extrabold uppercase tracking-wider pointer-events-none transition-colors duration-200 ${
+                  joyStraightened
+                    ? 'border-[#38bdf8]/80 text-[#38bdf8]'
+                    : 'border-white/40 text-[#ffd166]'
+                }`}
+              >
+                ▲ N · 0°
               </div>
             </div>
 
@@ -932,8 +1039,6 @@ export const HUD: React.FC<HUDProps> = ({
               <span>Space: Boost</span>
               <span className="text-white/40">·</span>
               <span>M: Map</span>
-              <span className="text-white/40">·</span>
-              <span>L: Leaderboard</span>
             </div>
 
             {/* Compact Weapons & Skill Timers Cluster (Wraps cleanly so no button clips on mobile) */}

@@ -125,6 +125,12 @@ export function subscribePlatformStatus(cb: (status: PlatformStatus) => void): (
   };
 }
 
+function isCrazyGamesDomain(): boolean {
+  if (typeof window === 'undefined') return false;
+  const host = (window.location?.hostname || '').toLowerCase();
+  return host.includes('crazygames') || host.includes('1001juegos');
+}
+
 /** Check whether the CrazyGames environment looks genuine (never assume CG works on unrelated hosts). */
 function isCrazyGamesHostCandidate(): boolean {
   if (typeof window === 'undefined') return false;
@@ -135,17 +141,30 @@ function isCrazyGamesHostCandidate(): boolean {
   if (env === 'crazygames' || env === 'local') return true;
   const host = (window.location?.hostname || '').toLowerCase();
   return (
-    host.includes('crazygames') ||
-    host.includes('1001juegos') ||
+    isCrazyGamesDomain() ||
     host === 'localhost' ||
     host === '127.0.0.1'
   );
+}
+
+async function waitForAsyncSdkOnCrazyGames(): Promise<void> {
+  if (typeof window === 'undefined' || window.CrazyGames?.SDK || !isCrazyGamesDomain()) return;
+  await new Promise<void>((resolve) => {
+    const start = Date.now();
+    const timer = window.setInterval(() => {
+      if (window.CrazyGames?.SDK || Date.now() - start >= 1500) {
+        window.clearInterval(timer);
+        resolve();
+      }
+    }, 50);
+  });
 }
 
 export async function initPlatformAdapter(): Promise<PlatformStatus> {
   if (initPromise) return initPromise;
 
   initPromise = (async () => {
+    await waitForAsyncSdkOnCrazyGames();
     if (!isCrazyGamesHostCandidate()) {
       activeStatus = {
         platform: 'standalone',

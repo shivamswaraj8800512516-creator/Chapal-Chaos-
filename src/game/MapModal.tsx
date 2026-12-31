@@ -91,6 +91,7 @@ export const MapModal: React.FC<MapModalProps> = ({ isOpen, onClose, gameWorld }
           makka: 'rgba(132, 204, 22, 0.38)',
           ganna: 'rgba(22, 163, 74, 0.46)',
           dhan: 'rgba(34, 197, 94, 0.42)',
+          kela: 'rgba(101, 163, 13, 0.48)',
         };
         VILLAGE_CROP_FIELDS.forEach((cf) => {
           ctx.fillStyle = cropColors[cf.kind] || 'rgba(34, 197, 94, 0.4)';

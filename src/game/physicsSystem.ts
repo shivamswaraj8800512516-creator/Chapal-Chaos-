@@ -539,3 +539,122 @@ export const FALL_REACTION_DIALOGUES = [
 ];
 
 export type SlapstickReactionKind = 'laugh' | 'point' | 'bounce' | 'bonk' | 'wave';
+
+export interface RandomSpawnOptions {
+  mapBound: number;
+  blueCenterX: number;
+  blueCenterZ: number;
+  blueRadius: number;
+  spawnY?: number;
+  edgeMargin?: number;
+  clearanceRadius?: number;
+  prevX?: number;
+  prevZ?: number;
+  minPrevDist?: number;
+  rng?: () => number;
+}
+
+export interface RandomSpawnResult {
+  x: number;
+  z: number;
+  yaw: number;
+}
+
+/**
+ * Picks an unpredictable, obstacle-free player spawn strictly inside both the map
+ * bounds and the active Blue Zone. Works headless in tests with no DOM/Three deps.
+ */
+export function pickSafeRandomPlayerSpawn(
+  world: SpatialCollisionWorld,
+  opts: RandomSpawnOptions
+): RandomSpawnResult {
+  const rand = opts.rng ?? Math.random;
+  const spawnY = opts.spawnY ?? 8.5;
+  const edgeMargin = opts.edgeMargin ?? 24;
+  const clearanceRadius = opts.clearanceRadius ?? 4.6;
+  const maxBox = Math.max(16, opts.mapBound - edgeMargin);
+  const maxBlueR = Math.max(16, Math.min(maxBox, opts.blueRadius * 0.72));
+  const minPrevDist = opts.minPrevDist ?? Math.min(54, maxBlueR * 0.58);
+  const hasPrev = typeof opts.prevX === 'number' && typeof opts.prevZ === 'number';
+  const hitOut: CollisionContact = { hit: false, nx: 0, nz: 0, depth: 0, toi: 1, collider: null };
+
+  let bestX = opts.blueCenterX;
+  let bestZ = opts.blueCenterZ;
+  let bestClearance = -1;
+
+  for (let attempt = 0; attempt < 90; attempt++) {
+    const strictPhase = attempt < 60;
+    const angle = rand() * Math.PI * 2;
+    // Uniform-area polar distribution so outer neighborhoods & corners spawn as often as center
+    const r = Math.sqrt(0.06 + rand() * 0.94) * maxBlueR;
+    const x = Math.max(-maxBox, Math.min(maxBox, opts.blueCenterX + Math.cos(angle) * r));
+    const z = Math.max(-maxBox, Math.min(maxBox, opts.blueCenterZ + Math.sin(angle) * r));
+
+    // Keep strictly inside the Blue Zone safe margin
+    if (Math.hypot(x - opts.blueCenterX, z - opts.blueCenterZ) > opts.blueRadius * 0.76) {
+      continue;
+    }
+
+    // Avoid spawning close to the previous match's location so spawns feel unpredictable
+    if (hasPrev) {
+      const reqDist = strictPhase ? minPrevDist : minPrevDist * 0.45;
+      if (Math.hypot(x - (opts.prevX as number), z - (opts.prevZ as number)) < reqDist) {
+        continue;
+      }
+    }
+
+    const mask = strictPhase ? MASK_PLAYER_SOLID | LAYER_WATER_EDGE : MASK_PLAYER_SOLID;
+    const rad = strictPhase ? clearanceRadius : Math.max(2.6, clearanceRadius * 0.65);
+    const candidates = world.queryRegion(x - rad - 2, z - rad - 2, x + rad + 2, z + rad + 2, mask, false);
+
+    let blocked = false;
+    let minClear = 999;
+    for (let i = 0; i < candidates.length; i++) {
+      const col = candidates[i];
+      if (world.testCircleAgainstCollider(x, spawnY, z, rad, 1.5, col, hitOut)) {
+        blocked = true;
+        minClear = Math.min(minClear, -hitOut.depth);
+        break;
+      }
+      // Also avoid spawning directly over tall trees/buildings at mid-canopy height
+      if (strictPhase && world.testCircleAgainstCollider(x, 4.4, z, rad * 0.65, 1.0, col, hitOut)) {
+        blocked = true;
+        minClear = Math.min(minClear, -hitOut.depth);
+        break;
+      }
+      const dist = Math.hypot(x - col.x, z - col.z) - col.radiusXZ;
+      if (dist < minClear) minClear = dist;
+    }
+
+    if (minClear > bestClearance) {
+      bestClearance = minClear;
+      bestX = x;
+      bestZ = z;
+    }
+
+    if (!blocked) {
+      return {
+        x,
+        z,
+        yaw: pickSpawnYaw(x, z, maxBox, rand),
+      };
+    }
+  }
+
+  return {
+    x: bestX,
+    z: bestZ,
+    yaw: pickSpawnYaw(bestX, bestZ, maxBox, rand),
+  };
+}
+
+function pickSpawnYaw(x: number, z: number, maxBox: number, rand: () => number): number {
+  const distNorm = Math.hypot(x, z) / Math.max(1, maxBox);
+  if (distNorm > 0.62) {
+    // Facing generally inward from outer spawn points gives an exciting scenic opening view
+    const inwardYaw = Math.atan2(x, z);
+    return inwardYaw + (rand() - 0.5) * Math.PI * 0.9;
+  }
+  return rand() * Math.PI * 2;
+}
+

@@ -30,14 +30,71 @@ import {
   savePlayerName,
 } from './game/leaderboard';
 import { LeaderboardModal } from './game/LeaderboardModal';
+import { LoadingScreen } from './game/LoadingScreen';
 import { MapModal } from './game/MapModal';
 import { MemeSoundModal } from './game/MemeSoundModal';
 import { GameMode, GameStats, getLevelConfig, LevelConfig, MAPS } from './game/types';
 
+class GameErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { errorMessage: string | null }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { errorMessage: null };
+  }
+  static getDerivedStateFromError(err: unknown) {
+    return { errorMessage: err instanceof Error ? err.message : 'Unable to start game' };
+  }
+  render() {
+    if (this.state.errorMessage) {
+      return (
+        <div className="fixed inset-0 flex items-center justify-center p-6 bg-[#101626] text-white text-center">
+          <div className="max-w-md bg-[#fff8e7] text-[#1a1423] border-4 border-[#1a1423] rounded-3xl p-6 shadow-[0_10px_0_#1a1423]">
+            <h1 className="font-display text-2xl font-extrabold text-[#ff3b30] mb-2">CHAPPAL CHAOS 3D</h1>
+            <p className="text-sm font-bold text-[#5c4d7d] mb-4">
+              Graphics context failed to start ({this.state.errorMessage}). Try enabling WebGL / hardware acceleration or opening in Chrome/Safari.
+            </p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="px-6 py-2.5 bg-[#ffd166] border-2 border-[#1a1423] rounded-xl font-extrabold text-sm cursor-pointer"
+            >
+              Reload Game
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export default function App() {
+  return (
+    <GameErrorBoundary>
+      <ChappalChaosApp />
+    </GameErrorBoundary>
+  );
+}
+
+function ChappalChaosApp() {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const gameWorldRef = useRef<GameWorld | null>(null);
   const runSavedRef = useRef<boolean>(false);
+  const loadingLockRef = useRef<boolean>(false);
+  const [webglError, setWebglError] = useState<string | null>(null);
+  const [loadingState, setLoadingState] = useState<{
+    active: boolean;
+    progress: number;
+    label: string;
+    mapId: GameMode;
+  }>({
+    active: true,
+    progress: 6,
+    label: '3D Engine taiyar ho raha hai...',
+    mapId: 'city',
+  });
 
   const initialSave = getActiveSave();
   const initialProfile = loadPlayerCloudProfile();
@@ -100,6 +157,7 @@ export default function App() {
   const [isLeaderboardOpen, setIsLeaderboardOpen] = useState(false);
   const [isMapModalOpen, setIsMapModalOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isMuted, setIsMuted] = useState(() => soundManager.getMuted());
   const [graphicsQuality, setGraphicsQuality] = useState<GraphicsQuality>(() => loadSavedGraphicsQuality(false));
 
   useEffect(() => {
@@ -193,10 +251,38 @@ export default function App() {
     canvas.style.height = '100%';
     container.appendChild(canvas);
 
-    const world = new GameWorld(canvas, 'city', 1);
+    let world: GameWorld;
+    try {
+      world = new GameWorld(canvas, 'city', 1, { deferInitialBuild: true });
+      setWebglError(null);
+    } catch (err) {
+      setWebglError(err instanceof Error ? err.message : 'WebGL initialization failed');
+      setLoadingState((prev) => ({ ...prev, active: false }));
+      if (container.contains(canvas)) {
+        container.removeChild(canvas);
+      }
+      return;
+    }
     gameWorldRef.current = world;
     setGraphicsQuality(world.getGraphicsQuality());
     world.onQualityChange = (q) => setGraphicsQuality(q);
+
+    let cancelled = false;
+    loadingLockRef.current = true;
+    world
+      .runInitialWarmup('city', 1, (progress, label) => {
+        if (!cancelled) {
+          setLoadingState({ active: true, progress, label, mapId: 'city' });
+        }
+      })
+      .finally(() => {
+        loadingLockRef.current = false;
+        if (!cancelled) {
+          window.setTimeout(() => {
+            if (!cancelled) setLoadingState((prev) => ({ ...prev, active: false, progress: 100 }));
+          }, 160);
+        }
+      });
 
     world.onStatsChange = (newStats) => {
       setStats({ ...newStats });
@@ -241,6 +327,7 @@ export default function App() {
     };
 
     return () => {
+      cancelled = true;
       world.destroy();
       gameWorldRef.current = null;
       if (container.contains(canvas)) {
@@ -249,8 +336,42 @@ export default function App() {
     };
   }, [saveScoreOnce]);
 
+  const runWorldLoad = useCallback(
+    async (mapId: GameMode, targetLevel: number, startPlaying: boolean) => {
+      const world = gameWorldRef.current;
+      if (!world || loadingLockRef.current) return;
+      loadingLockRef.current = true;
+      setLoadingState({
+        active: true,
+        progress: 10,
+        label: startPlaying ? 'Match taiyar ho raha hai...' : 'Map taiyar ho raha hai...',
+        mapId,
+      });
+      try {
+        await world.loadMapLevelAsync(mapId, targetLevel, startPlaying, false, false, (progress, label) => {
+          setLoadingState({ active: true, progress, label, mapId });
+        });
+        if (startPlaying) {
+          setClearedLevel(null);
+          setGameState('playing');
+          notifyCrazyGamesGameplay(true);
+        }
+      } finally {
+        loadingLockRef.current = false;
+        window.setTimeout(() => {
+          setLoadingState((prev) => ({ ...prev, active: false, progress: 100 }));
+          if (startPlaying) {
+            gameWorldRef.current?.beginMatchAudio(true);
+          }
+        }, 140);
+      }
+    },
+    []
+  );
+
   const handleSelectMap = useCallback(
     (mapId: GameMode, startPlaying: boolean = false, requestedLevel?: number) => {
+      if (loadingLockRef.current) return;
       const maxUnlocked = unlockedLevels[mapId] ?? 1;
       const targetLevel = Math.max(
         1,
@@ -262,19 +383,18 @@ export default function App() {
 
       if (startPlaying) {
         runSavedRef.current = false;
-      }
-      if (gameWorldRef.current) {
-        gameWorldRef.current.loadMapLevel(mapId, targetLevel, startPlaying, false, false);
-      }
-      if (startPlaying) {
         soundManager.unlock();
-        soundManager.playDhol(true);
-        notifyCrazyGamesGameplay(true);
-        setClearedLevel(null);
-        setGameState('playing');
+      }
+      const world = gameWorldRef.current;
+      if (world) {
+        const sameLoaded =
+          !startPlaying && world.getCurrentMap() === mapId && world.getCurrentLevel() === targetLevel;
+        if (!sameLoaded) {
+          void runWorldLoad(mapId, targetLevel, startPlaying);
+        }
       }
     },
-    [unlockedLevels, selectedLevelByMap]
+    [unlockedLevels, selectedLevelByMap, runWorldLoad]
   );
 
   const handleModeChange = useCallback(
@@ -289,21 +409,17 @@ export default function App() {
   }, [handleSelectMap, selectedMap, selectedLevel]);
 
   const restartGame = useCallback(() => {
+    if (loadingLockRef.current) return;
     const maxUnlocked = unlockedLevels[selectedMap] ?? 1;
     const currentLevel = Math.max(1, Math.min(maxUnlocked, selectedLevel));
     runSavedRef.current = false;
     soundManager.unlock();
-    soundManager.playDhol(true);
-    notifyCrazyGamesGameplay(true);
-    setClearedLevel(null);
     setSelectedLevelByMap((prev) => ({ ...prev, [selectedMap]: currentLevel }));
-    setGameState('playing');
-    if (gameWorldRef.current) {
-      gameWorldRef.current.loadMapLevel(selectedMap, currentLevel, true, false, false);
-    }
-  }, [selectedMap, selectedLevel, unlockedLevels]);
+    void runWorldLoad(selectedMap, currentLevel, true);
+  }, [selectedMap, selectedLevel, unlockedLevels, runWorldLoad]);
 
   const startNextLevel = useCallback(() => {
+    if (loadingLockRef.current) return;
     const currentId = clearedLevel?.id ?? selectedLevel;
     const mapId = clearedLevel?.mode ?? selectedMap;
     runSavedRef.current = false;
@@ -314,13 +430,7 @@ export default function App() {
       setSelectedLevelByMap((prev) => ({ ...prev, [mapId]: nextLvl }));
       saveSelectedLevelForMap(mapId, nextLvl);
       soundManager.unlock();
-      soundManager.playDhol(true);
-      notifyCrazyGamesGameplay(true);
-      setClearedLevel(null);
-      setGameState('playing');
-      if (gameWorldRef.current) {
-        gameWorldRef.current.loadMapLevel(mapId, nextLvl, true, false, false);
-      }
+      void runWorldLoad(mapId, nextLvl, true);
     } else {
       const idx = MAPS.findIndex((m) => m.id === mapId);
       const nextMap = MAPS[(idx + 1) % MAPS.length].id;
@@ -329,15 +439,9 @@ export default function App() {
       setSelectedLevelByMap((prev) => ({ ...prev, [nextMap]: nextMapLevel }));
       saveSelectedLevelForMap(nextMap, nextMapLevel);
       soundManager.unlock();
-      soundManager.playDhol(true);
-      notifyCrazyGamesGameplay(true);
-      setClearedLevel(null);
-      setGameState('playing');
-      if (gameWorldRef.current) {
-        gameWorldRef.current.loadMapLevel(nextMap, nextMapLevel, true, false, false);
-      }
+      void runWorldLoad(nextMap, nextMapLevel, true);
     }
-  }, [clearedLevel, selectedLevel, selectedMap, unlockedLevels, selectedLevelByMap]);
+  }, [clearedLevel, selectedLevel, selectedMap, unlockedLevels, selectedLevelByMap, runWorldLoad]);
 
   const handleBackToMenu = useCallback(() => {
     gameWorldRef.current?.stopToMenu();
@@ -357,7 +461,7 @@ export default function App() {
       }
       if (e.code === 'KeyM') {
         setIsMapModalOpen((prev) => !prev);
-      } else if (e.code === 'KeyL') {
+      } else if (e.code === 'KeyL' && gameState === 'title') {
         setIsLeaderboardOpen((prev) => !prev);
       }
       if (isLeaderboardOpen || isMemeModalOpen || isMapModalOpen) return;
@@ -395,7 +499,6 @@ export default function App() {
           stats={stats}
           mode={selectedMap}
           onBackToMenu={handleBackToMenu}
-          onOpenLeaderboard={() => setIsLeaderboardOpen(true)}
           onOpenMap={() => setIsMapModalOpen(true)}
           onSelectMode={handleModeChange}
           onRestart={restartGame}
@@ -498,6 +601,18 @@ export default function App() {
                   ))}
                 </div>
                 <button
+                  type="button"
+                  onClick={() => setIsMuted(soundManager.toggleMute())}
+                  className={`px-3 py-1.5 rounded-xl border-2 border-[#1a1423] font-extrabold text-xs cursor-pointer ${
+                    isMuted
+                      ? 'bg-rose-100 text-rose-800 hover:bg-rose-200'
+                      : 'bg-emerald-100 text-emerald-900 hover:bg-emerald-200'
+                  }`}
+                  title="Enable / Disable Game Sound"
+                >
+                  {isMuted ? '🔇 Sound Off' : '🔊 Sound On'}
+                </button>
+                <button
                   onClick={() => { void toggleGameFullscreen(); }}
                   className="px-3 py-1.5 rounded-xl border-2 border-[#1a1423] bg-sky-200 text-[#1a1423] font-extrabold text-xs hover:bg-sky-300 cursor-pointer"
                   title="Toggle Fullscreen Mode"
@@ -527,6 +642,11 @@ export default function App() {
               <p className="text-[11px] sm:text-xs font-bold text-[#5c4d7d] mt-0.5">
                 5 Indian Worlds · Map Cards pe Level Chuno · Profile Save Active
               </p>
+              {webglError && (
+                <div className="mt-2 mx-auto max-w-lg px-3 py-2 rounded-xl border-2 border-[#ff3b30] bg-rose-50 text-[#b5173e] text-xs font-bold">
+                  3D WebGL unavailable in this browser/iframe ({webglError}). Open directly in Chrome/Safari or enable WebGL.
+                </div>
+              )}
             </div>
 
             {/* Slim 5-Map Selector Grid: Logo + Name side-by-side + Level 1-5 Locks */}
@@ -743,16 +863,10 @@ export default function App() {
                 Retry Level {selectedLevel} 🔄
               </button>
               <button
-                onClick={() => setIsLeaderboardOpen(true)}
+                onClick={handleBackToMenu}
                 className="px-5 py-3 bg-[#ffd166] text-[#1a1423] border-4 border-[#1a1423] rounded-2xl font-extrabold text-sm uppercase shadow-[0_5px_0_#1a1423] cursor-pointer"
               >
-                🏆 Leaderboard
-              </button>
-              <button
-                onClick={handleBackToMenu}
-                className="px-5 py-3 bg-white text-[#1a1423] border-4 border-[#1a1423] rounded-2xl font-extrabold text-sm uppercase shadow-[0_5px_0_#1a1423] cursor-pointer"
-              >
-                Menu
+                Main Menu
               </button>
             </div>
           </div>
@@ -813,16 +927,10 @@ export default function App() {
                 Retry Level {selectedLevel} 🔄
               </button>
               <button
-                onClick={() => setIsLeaderboardOpen(true)}
+                onClick={handleBackToMenu}
                 className="px-5 py-3 bg-[#ffd166] text-[#1a1423] border-4 border-[#1a1423] rounded-2xl font-extrabold text-sm uppercase shadow-[0_5px_0_#1a1423] cursor-pointer"
               >
-                🏆 Leaderboard
-              </button>
-              <button
-                onClick={handleBackToMenu}
-                className="px-5 py-3 bg-white text-[#1a1423] border-4 border-[#1a1423] rounded-2xl font-extrabold text-sm uppercase shadow-[0_5px_0_#1a1423] cursor-pointer"
-              >
-                Menu
+                Main Menu
               </button>
             </div>
           </div>
@@ -848,6 +956,13 @@ export default function App() {
         isOpen={isMapModalOpen}
         onClose={() => setIsMapModalOpen(false)}
         gameWorld={gameWorldRef.current}
+      />
+
+      <LoadingScreen
+        active={loadingState.active}
+        progress={loadingState.progress}
+        label={loadingState.label}
+        mapId={loadingState.mapId}
       />
     </div>
   );

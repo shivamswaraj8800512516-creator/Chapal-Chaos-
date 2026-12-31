@@ -10,6 +10,18 @@
 
 import * as THREE from 'three';
 import { GraphicsQuality, GRAPHICS_PRESETS } from './graphicsQuality';
+import {
+  createBagichaEntranceSign,
+  createFruitTree,
+  createRealFlowerPetalMaterial,
+  createRealShrubLeafMaterial,
+  getGrassPBR,
+  getPaverPBR,
+  getPlasterPBR,
+  getRealMultiPetalFlowerGeometry,
+  getRealShrubLeafGeometry,
+} from './proceduralModels';
+import { buildRealisticDog } from './realisticAnimals';
 
 export interface TrafficSignalHandle {
   redMat: THREE.MeshStandardMaterial;
@@ -52,6 +64,8 @@ export interface CityWorldActivity {
   pedestrians: CrossingPedestrian[];
   ambientNpcs: AmbientNpcHandle[];
   fountains: FountainJetHandle[];
+  swingPivots: Array<{ pivot: THREE.Object3D; phase: number }>;
+  dogTails: Array<{ tail: THREE.Object3D; head: THREE.Object3D; phase: number }>;
   cullGroups: Array<{ group: THREE.Group; x: number; z: number; maxDist: number }>;
   signalClock: number;
   animClock: number;
@@ -547,19 +561,27 @@ export function createCityFountain(radius: number = 3.8): {
 } {
   const g = new THREE.Group();
 
-  // Outer carved stone basin rim
-  const rim = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius + 0.35, 0.58, 24), _m.sandstone);
-  rim.position.y = 0.29;
+  // Open hollow carved stone basin rim (LatheGeometry so animated pool water shines inside!)
+  const basinProfile = [
+    new THREE.Vector2(radius + 0.35, 0.0),
+    new THREE.Vector2(radius + 0.12, 0.58),
+    new THREE.Vector2(radius - 0.12, 0.6),
+    new THREE.Vector2(radius - 0.24, 0.54),
+    new THREE.Vector2(radius - 0.26, 0.16),
+    new THREE.Vector2(0.0, 0.16),
+  ];
+  const rim = new THREE.Mesh(new THREE.LatheGeometry(basinProfile, 28), _m.sandstone);
   rim.castShadow = true;
   rim.receiveShadow = true;
   g.add(rim);
 
   // Inner animated water disc (tagged so GameWorld upgrades it to GLSL animated water!)
   const water = new THREE.Mesh(
-    new THREE.CylinderGeometry(radius - 0.32, radius - 0.32, 0.46, 24),
-    new THREE.MeshStandardMaterial({ color: 0x0e8ca3, roughness: 0.14, metalness: 0.2 })
+    new THREE.CircleGeometry(radius - 0.25, 28),
+    new THREE.MeshStandardMaterial({ color: 0x0e8ca3, roughness: 0.12, metalness: 0.22 })
   );
-  water.position.y = 0.32;
+  water.rotation.x = -Math.PI / 2;
+  water.position.y = 0.46;
   water.userData.isWaterSurface = true;
   water.userData.waterStyle = 'fountain';
   g.add(water);
@@ -648,27 +670,62 @@ export function createSmallCityPark(w: number = 14, d: number = 12): {
   fGroup.position.y = 0.16;
   g.add(fGroup);
 
-  // 4 corner marigold flowerbeds
-  const bedMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.78 });
-  const bedCols = [0xf59e0b, 0xef4444, 0xfacc15, 0xec4899];
+  // 4 corner lush flowering garden beds (real 3D individual-leaf shrubs + per-petal fluttering flowers!)
+  const shrubGeo = getRealShrubLeafGeometry('full');
+  const parkLeafMat = createRealShrubLeafMaterial(false);
+  const bloomGeo = getRealMultiPetalFlowerGeometry(7);
+  const bloomMat = createRealFlowerPetalMaterial(0.05);
+  const bedCols = [0xf59e0b, 0xec4899, 0xef4444, 0xfacc15, 0xffffff, 0xa855f7];
+
+  const bedSpots: Array<{ x: number; z: number; s: number }> = [];
   [
     [-w * 0.3, -d * 0.28],
     [w * 0.3, -d * 0.28],
     [-w * 0.3, d * 0.28],
     [w * 0.3, d * 0.28],
-  ].forEach(([fx, fz], i) => {
-    const patch = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.22, 1.8), _m.grassAlt);
+  ].forEach(([fx, fz]) => {
+    const patch = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.22, 1.9), _m.grassAlt);
     patch.position.set(fx, 0.22, fz);
     g.add(patch);
     for (let k = 0; k < 3; k++) {
-      const fl = new THREE.Mesh(
-        new THREE.DodecahedronGeometry(0.32, 0),
-        i === 0 ? bedMat : new THREE.MeshStandardMaterial({ color: bedCols[(i + k) % bedCols.length], roughness: 0.78 })
-      );
-      fl.position.set(fx - 0.65 + k * 0.65, 0.44, fz);
-      g.add(fl);
+      bedSpots.push({ x: fx - 0.72 + k * 0.72, z: fz, s: 0.78 + (k % 2) * 0.14 });
     }
   });
+  const sInst = new THREE.InstancedMesh(shrubGeo, parkLeafMat, bedSpots.length);
+  const fPer = 6;
+  const fInst = new THREE.InstancedMesh(bloomGeo, bloomMat, bedSpots.length * fPer);
+  const bDummy = new THREE.Object3D();
+  const bCol = new THREE.Color();
+  let fIdx = 0;
+  bedSpots.forEach((sp, i) => {
+    bDummy.position.set(sp.x, 0.26, sp.z);
+    bDummy.rotation.set(0, i * 1.3, 0);
+    bDummy.scale.set(sp.s * 1.15, sp.s * 0.9, sp.s * 1.15);
+    bDummy.updateMatrix();
+    sInst.setMatrixAt(i, bDummy.matrix);
+    bCol.setHex(i % 2 === 0 ? 0xdcf4cb : 0xeaf8db);
+    sInst.setColorAt(i, bCol);
+    const hex = bedCols[i % bedCols.length];
+    for (let b = 0; b < fPer; b++) {
+      const ba = (b / fPer) * Math.PI * 2 + i * 0.6;
+      const br = (0.18 + (b % 2) * 0.14) * sp.s;
+      bDummy.position.set(sp.x + Math.cos(ba) * br, 0.26 + (0.44 + (b % 2) * 0.16) * sp.s, sp.z + Math.sin(ba) * br);
+      bDummy.rotation.set(0.32, ba, ((b % 3) - 1) * 0.2);
+      bDummy.scale.setScalar(0.88 * sp.s);
+      bDummy.updateMatrix();
+      fInst.setMatrixAt(fIdx, bDummy.matrix);
+      bCol.setHex(b === 0 ? 0xfacc15 : hex);
+      fInst.setColorAt(fIdx, bCol);
+      fIdx++;
+    }
+  });
+  sInst.instanceMatrix.needsUpdate = true;
+  if (sInst.instanceColor) sInst.instanceColor.needsUpdate = true;
+  fInst.instanceMatrix.needsUpdate = true;
+  if (fInst.instanceColor) fInst.instanceColor.needsUpdate = true;
+  sInst.computeBoundingSphere();
+  fInst.computeBoundingSphere();
+  g.add(sInst, fInst);
 
   // 2 benches facing the fountain
   [
@@ -682,6 +739,671 @@ export function createSmallCityPark(w: number = 14, d: number = 12): {
   });
 
   return { group: g, fountain: fHandle };
+}
+
+function makeRedDustbinTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 160;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#dc2626';
+  ctx.fillRect(0, 0, 128, 160);
+  // Crisp white trash-bin pictogram
+  ctx.strokeStyle = '#ffffff';
+  ctx.fillStyle = '#ffffff';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(44, 52, 40, 56);
+  ctx.fillRect(38, 42, 52, 7);
+  ctx.beginPath();
+  ctx.moveTo(56, 62); ctx.lineTo(56, 98);
+  ctx.moveTo(64, 62); ctx.lineTo(64, 98);
+  ctx.moveTo(72, 62); ctx.lineTo(72, 98);
+  ctx.stroke();
+  ctx.font = 'bold 16px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('USE ME', 64, 134);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createClassicParkLantern(isLit: boolean): THREE.Group {
+  const g = new THREE.Group();
+  const ironMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.45, metalness: 0.72 });
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.24, 0.42, 8), ironMat);
+  base.position.y = 0.21;
+  const post = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.095, 2.05, 8), ironMat);
+  post.position.y = 1.42;
+  post.castShadow = true;
+  const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.11, 0.14, 6), ironMat);
+  collar.position.y = 2.48;
+  const glassMat = new THREE.MeshStandardMaterial({
+    color: 0xfef08a,
+    emissive: 0xfbbf24,
+    emissiveIntensity: isLit ? 1.55 : 0.78,
+    roughness: 0.28,
+  });
+  const glass = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.15, 0.42, 6), glassMat);
+  glass.position.y = 2.75;
+  const cap = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.26, 6), ironMat);
+  cap.position.y = 3.09;
+  const tip = new THREE.Mesh(new THREE.SphereGeometry(0.06, 6, 6), ironMat);
+  tip.position.y = 3.24;
+  g.add(base, post, collar, glass, cap, tip);
+  return g;
+}
+
+function createParkBenchDetailed(): THREE.Group {
+  const b = new THREE.Group();
+  const teak = new THREE.MeshStandardMaterial({ color: 0xb45309, roughness: 0.68, metalness: 0.0 });
+  const iron = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.46, metalness: 0.68 });
+  [-1.08, 1.08].forEach((lx) => {
+    const legF = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.48, 0.08), iron);
+    legF.position.set(lx, 0.24, 0.24);
+    const legB = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.94, 0.08), iron);
+    legB.position.set(lx, 0.47, -0.25);
+    legB.rotation.x = -0.14;
+    const seatFrame = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.07, 0.58), iron);
+    seatFrame.position.set(lx, 0.45, 0);
+    const arm = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.06, 0.54), iron);
+    arm.position.set(lx, 0.68, 0.02);
+    const armPost = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.24, 0.06), iron);
+    armPost.position.set(lx, 0.56, 0.23);
+    b.add(legF, legB, seatFrame, arm, armPost);
+  });
+  [-0.18, 0, 0.18].forEach((sz) => {
+    const slat = new THREE.Mesh(new THREE.BoxGeometry(2.38, 0.055, 0.14), teak);
+    slat.position.set(0, 0.5, sz);
+    slat.castShadow = true;
+    b.add(slat);
+  });
+  [0.64, 0.8, 0.95].forEach((by, bi) => {
+    const slat = new THREE.Mesh(new THREE.BoxGeometry(2.38, 0.11, 0.05), teak);
+    slat.position.set(0, by, -0.26 - bi * 0.024);
+    slat.rotation.x = -0.15;
+    slat.castShadow = true;
+    b.add(slat);
+  });
+  return b;
+}
+
+function createCuteParkPuppy(): { group: THREE.Group; tail: THREE.Object3D; head: THREE.Object3D } {
+  const built = buildRealisticDog(true);
+  return { group: built.group, tail: built.tail, head: built.head };
+}
+
+/**
+ * Grand Hero City Park matching the custom Chappal Chaos 3D Park design:
+ * - Cream sandstone perimeter wall with stone-capped pillars & railing slats
+ * - Flagstone entrance walkway with terracotta brick edging leading to circular fountain plaza
+ * - Tiered glowing aqua-blue fountain with animated water jets ringed by clipped real-leaf hedges & flowers
+ * - Hexagonal red-tiled wooden Gazebo (Chhatri) behind fountain with inner bench
+ * - Wooden "Chappal Chaos 3D" entrance sign + twin warm glowing wrought-iron park lanterns
+ * - Red & yellow striped umbrella café table set, 4 curved benches, animated blue/red swing set
+ * - Cute wagging-tail sitting puppy dog, red wheeled "USE ME" dustbin
+ * - 2 tall swaying Coconut palms behind gazebo + Mango, Neem, Peepal & Ashoka framing trees
+ */
+export function createHeroCityPark(
+  w: number = 36,
+  d: number = 32,
+  isLit: boolean = false
+): {
+  group: THREE.Group;
+  fountain: FountainJetHandle;
+  swingPivot: THREE.Object3D;
+  dogTail: THREE.Object3D;
+  dogHead: THREE.Object3D;
+} {
+  const g = new THREE.Group();
+  g.name = 'HeroCityPark';
+
+  const grassPBR = getGrassPBR();
+  const paverPBR = getPaverPBR();
+  const plasterPBR = getPlasterPBR();
+
+  // 1. Lush Park Lawn Base
+  const lawnMat = new THREE.MeshStandardMaterial({
+    color: 0x5ea634,
+    map: grassPBR.map,
+    normalMap: grassPBR.normalMap,
+    roughnessMap: grassPBR.roughnessMap,
+    roughness: 0.9,
+    metalness: 0.0,
+    envMapIntensity: 0.14,
+  });
+  const lawn = new THREE.Mesh(new THREE.BoxGeometry(w, 0.18, d), lawnMat);
+  lawn.position.y = 0.09;
+  lawn.receiveShadow = true;
+  g.add(lawn);
+  const groundY = 0.18;
+
+  // 2. Warm Sandstone Flagstone Walkway, Circular Fountain Plaza & Terracotta Brick Curb Edging
+  const stoneMat = new THREE.MeshStandardMaterial({
+    color: 0xd4b692,
+    map: paverPBR.map,
+    normalMap: paverPBR.normalMap,
+    roughnessMap: paverPBR.roughnessMap,
+    roughness: 0.86,
+    metalness: 0.0,
+  });
+  const brickCurbMat = new THREE.MeshStandardMaterial({
+    color: 0xb85233,
+    map: plasterPBR.map,
+    normalMap: plasterPBR.normalMap,
+    roughness: 0.88,
+    metalness: 0.0,
+  });
+
+  // Entrance path (-Z gate -> circular plaza)
+  const frontPath = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.05, 11.4), stoneMat);
+  frontPath.position.set(0, groundY + 0.025, -10.5);
+  frontPath.receiveShadow = true;
+  g.add(frontPath);
+
+  // Back path (circular plaza -> gazebo plinth)
+  const backPath = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.05, 6.2), stoneMat);
+  backPath.position.set(0, groundY + 0.025, 7.6);
+  backPath.receiveShadow = true;
+  g.add(backPath);
+
+  // Central circular stone plaza
+  const plaza = new THREE.Mesh(new THREE.CylinderGeometry(7.2, 7.45, 0.06, 36), stoneMat);
+  plaza.position.set(0, groundY + 0.03, -0.4);
+  plaza.receiveShadow = true;
+  g.add(plaza);
+
+  // Terracotta brick curb edging lining BOTH sides of entrance walkway
+  [-2.78, 2.78].forEach((cx) => {
+    const curb = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.22, 9.6), brickCurbMat);
+    curb.position.set(cx, groundY + 0.11, -11.4);
+    curb.castShadow = true;
+    curb.receiveShadow = true;
+    g.add(curb);
+  });
+
+  // 3. Cream Sandstone Perimeter Wall + Stone-Capped Pillars + Top Railing Slats (wide open gate at -Z!)
+  const wallCreamMat = new THREE.MeshStandardMaterial({
+    color: 0xdecbb0,
+    map: plasterPBR.map,
+    normalMap: plasterPBR.normalMap,
+    roughness: 0.9,
+    metalness: 0.0,
+  });
+  const capMat = new THREE.MeshStandardMaterial({ color: 0xb99d7c, roughness: 0.85, metalness: 0.0 });
+  const railMat = new THREE.MeshStandardMaterial({ color: 0x7c4a2b, roughness: 0.72, metalness: 0.15 });
+
+  const addPerimeterWall = (wx: number, wz: number, len: number, alongZ: boolean) => {
+    const seg = new THREE.Mesh(
+      new THREE.BoxGeometry(alongZ ? 0.48 : len, 1.35, alongZ ? len : 0.48),
+      wallCreamMat
+    );
+    seg.position.set(wx, groundY + 0.675, wz);
+    seg.castShadow = true;
+    seg.receiveShadow = true;
+    g.add(seg);
+
+    const cap = new THREE.Mesh(
+      new THREE.BoxGeometry(alongZ ? 0.62 : len + 0.12, 0.14, alongZ ? len + 0.12 : 0.62),
+      capMat
+    );
+    cap.position.set(wx, groundY + 1.42, wz);
+    g.add(cap);
+
+    // Top decorative wood/iron balustrade bar
+    const topBar = new THREE.Mesh(
+      new THREE.BoxGeometry(alongZ ? 0.1 : len, 0.08, alongZ ? len : 0.1),
+      railMat
+    );
+    topBar.position.set(wx, groundY + 1.88, wz);
+    g.add(topBar);
+
+    const railCount = Math.max(4, Math.floor(len / 0.85));
+    for (let r = 1; r < railCount; r++) {
+      const off = (r / railCount - 0.5) * len;
+      const slat = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.44, 0.06), railMat);
+      slat.position.set(alongZ ? wx : wx + off, groundY + 1.66, alongZ ? wz + off : wz);
+      g.add(slat);
+    }
+
+    const pillarCount = Math.max(2, Math.round(len / 6.5) + 1);
+    for (let i = 0; i < pillarCount; i++) {
+      const t = pillarCount === 1 ? 0 : i / (pillarCount - 1) - 0.5;
+      const px = alongZ ? wx : wx + t * len;
+      const pz = alongZ ? wz + t * len : wz;
+      const pil = new THREE.Mesh(new THREE.BoxGeometry(0.76, 1.98, 0.76), wallCreamMat);
+      pil.position.set(px, groundY + 0.99, pz);
+      pil.castShadow = true;
+      const pCap = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.14, 0.92), capMat);
+      pCap.position.set(px, groundY + 2.05, pz);
+      g.add(pil, pCap);
+    }
+  };
+  // Back (+Z), West (-X), East (+X) walls + split Front (-Z) walls leaving a grand 8.6m front entrance!
+  addPerimeterWall(0, d * 0.5 - 0.35, w - 0.7, false);
+  addPerimeterWall(-w * 0.5 + 0.35, 0, d - 0.7, true);
+  addPerimeterWall(w * 0.5 - 0.35, 0, d - 0.7, true);
+  addPerimeterWall(-w * 0.305, -d * 0.5 + 0.35, 13.0, false);
+  addPerimeterWall(w * 0.305, -d * 0.5 + 0.35, 13.0, false);
+
+  // 4. Wooden "Chappal Chaos 3D" Signboard on left side of entrance walkway (facing -Z street)
+  const sign = createBagichaEntranceSign();
+  sign.position.set(-5.8, groundY, -12.8);
+  sign.rotation.y = Math.PI;
+  sign.scale.setScalar(0.94);
+  g.add(sign);
+
+  // 5. Twin Glowing Black Cast-Iron Park Lanterns flanking the front walkway
+  [-3.25, 3.25].forEach((lx) => {
+    const lantern = createClassicParkLantern(isLit);
+    lantern.position.set(lx, groundY, -10.8);
+    g.add(lantern);
+  });
+
+  // 6. Central Tiered Glowing Blue Fountain (0, -0.4)
+  const fGroup = new THREE.Group();
+  fGroup.position.set(0, groundY + 0.04, -0.4);
+  const rimStone = new THREE.Mesh(new THREE.CylinderGeometry(2.85, 3.0, 0.68, 28), stoneMat);
+  rimStone.position.y = 0.34;
+  rimStone.castShadow = true;
+  rimStone.receiveShadow = true;
+  const coping = new THREE.Mesh(new THREE.TorusGeometry(2.74, 0.2, 8, 28), capMat);
+  coping.rotation.x = Math.PI / 2;
+  coping.position.y = 0.68;
+  const blueWaterMat = new THREE.MeshStandardMaterial({
+    color: 0x0ea5e9,
+    emissive: 0x0369a1,
+    emissiveIntensity: 0.42,
+    roughness: 0.14,
+    metalness: 0.18,
+  });
+  const pool = new THREE.Mesh(new THREE.CircleGeometry(2.58, 28), blueWaterMat);
+  pool.rotation.x = -Math.PI / 2;
+  pool.position.y = 0.62;
+  const centerPed = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.72, 1.35, 14), stoneMat);
+  centerPed.position.y = 1.02;
+  const bowl = new THREE.Mesh(new THREE.CylinderGeometry(1.18, 0.45, 0.28, 16), capMat);
+  bowl.position.y = 1.56;
+  const topSpout = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.3, 0.46, 12), stoneMat);
+  topSpout.position.y = 1.88;
+  const ring = new THREE.Mesh(
+    new THREE.RingGeometry(1.35, 1.68, 28),
+    new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.56, side: THREE.DoubleSide })
+  );
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.y = 0.65;
+  const jetMat = new THREE.MeshStandardMaterial({
+    color: 0x7dd3fc,
+    emissive: 0x38bdf8,
+    emissiveIntensity: 0.6,
+    transparent: true,
+    opacity: 0.76,
+    roughness: 0.12,
+  });
+  const jets: THREE.Mesh[] = [];
+  const mainPlume = new THREE.Mesh(new THREE.ConeGeometry(0.32, 1.65, 10), jetMat);
+  mainPlume.position.y = 2.75;
+  fGroup.add(rimStone, coping, pool, centerPed, bowl, topSpout, ring, mainPlume);
+  jets.push(mainPlume);
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    const j = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.09, 1.28, 6), jetMat);
+    j.position.set(Math.cos(a) * 0.52, 2.15, Math.sin(a) * 0.52);
+    j.rotation.z = -Math.cos(a) * 0.46;
+    j.rotation.x = Math.sin(a) * 0.46;
+    fGroup.add(j);
+    jets.push(j);
+  }
+  g.add(fGroup);
+  const fountainHandle: FountainJetHandle = { ring, jets, phase: 0.25 };
+
+  // 7. Hexagonal Red-Tiled Wooden Gazebo (Chhatri) behind the fountain at (0, +10.2)
+  const gazebo = new THREE.Group();
+  gazebo.position.set(0, groundY, 10.2);
+  const pl1 = new THREE.Mesh(new THREE.CylinderGeometry(4.5, 4.75, 0.26, 6), stoneMat);
+  pl1.position.y = 0.13;
+  pl1.receiveShadow = true;
+  const pl2 = new THREE.Mesh(new THREE.CylinderGeometry(4.05, 4.22, 0.24, 6), stoneMat);
+  pl2.position.y = 0.38;
+  pl2.receiveShadow = true;
+  gazebo.add(pl1, pl2);
+
+  const gWood = new THREE.MeshStandardMaterial({ color: 0x854d1e, roughness: 0.72, metalness: 0.0 });
+  const gRoof = new THREE.MeshStandardMaterial({
+    color: 0xc83e18,
+    map: plasterPBR.map,
+    normalMap: plasterPBR.normalMap,
+    normalScale: new THREE.Vector2(1.4, 1.4),
+    roughness: 0.76,
+    metalness: 0.0,
+  });
+  const posts: Array<{ x: number; z: number }> = [];
+  for (let i = 0; i < 6; i++) {
+    // Rotate so flat front opening faces -Z (toward the fountain!)
+    const a = (i / 6) * Math.PI * 2 - Math.PI / 3;
+    const px = Math.cos(a) * 3.45;
+    const pz = Math.sin(a) * 3.45;
+    posts.push({ x: px, z: pz });
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.145, 0.165, 3.05, 8), gWood);
+    post.position.set(px, 0.5 + 1.52, pz);
+    post.castShadow = true;
+    gazebo.add(post);
+  }
+  // Railings on 5 sides (leave front -Z side open!)
+  for (let i = 0; i < 6; i++) {
+    const pA = posts[i];
+    const pB = posts[(i + 1) % 6];
+    const mz = (pA.z + pB.z) * 0.5;
+    if (mz < -2.2) continue; // Keep -Z fountain-facing entrance wide open!
+    const mx = (pA.x + pB.x) * 0.5;
+    const len = Math.hypot(pB.x - pA.x, pB.z - pA.z);
+    const yaw = Math.atan2(pB.x - pA.x, pB.z - pA.z);
+    const topR = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.1, len), gWood);
+    topR.position.set(mx, 1.32, mz);
+    topR.rotation.y = yaw;
+    const botR = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.56, len), gWood);
+    botR.position.set(mx, 0.8, mz);
+    botR.rotation.y = yaw;
+    gazebo.add(topR, botR);
+  }
+  const roof = new THREE.Mesh(new THREE.ConeGeometry(4.95, 2.3, 6), gRoof);
+  roof.position.y = 4.62;
+  roof.castShadow = true;
+  const eaves = new THREE.Mesh(new THREE.CylinderGeometry(4.45, 4.45, 0.18, 6), gWood);
+  eaves.position.y = 3.5;
+  gazebo.add(roof, eaves);
+  const ribMat = new THREE.MeshStandardMaterial({ color: 0x992b12, roughness: 0.78, metalness: 0.0 });
+  const ribTop = new THREE.Vector3(0, 5.75, 0);
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2 - Math.PI / 3;
+    const ribBot = new THREE.Vector3(Math.cos(a) * 4.58, 3.54, Math.sin(a) * 4.58);
+    const rib = new THREE.Mesh(new THREE.BoxGeometry(0.11, ribTop.distanceTo(ribBot), 0.11), ribMat);
+    rib.position.copy(ribTop).add(ribBot).multiplyScalar(0.5);
+    rib.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), ribTop.clone().sub(ribBot).normalize());
+    gazebo.add(rib);
+  }
+  const finial = new THREE.Mesh(new THREE.SphereGeometry(0.24, 8, 8), new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.45 }));
+  finial.position.y = 5.86;
+  gazebo.add(finial);
+  const gBench = createParkBenchDetailed();
+  gBench.scale.setScalar(0.95);
+  gBench.position.set(0, 0.5, 1.4);
+  gBench.rotation.y = Math.PI;
+  gazebo.add(gBench);
+  g.add(gazebo);
+
+  // 8. Left Lawn: Red & Yellow Striped Garden Umbrella + Round Table + 2 Wooden Chairs
+  const cafe = new THREE.Group();
+  cafe.position.set(-10.8, groundY, -1.8);
+  const woodMat = new THREE.MeshStandardMaterial({ color: 0x92400e, roughness: 0.74 });
+  const tBase = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.55, 0.12, 10), woodMat);
+  tBase.position.y = 0.06;
+  const tPed = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 0.85, 8), woodMat);
+  tPed.position.y = 0.48;
+  const tTop = new THREE.Mesh(new THREE.CylinderGeometry(1.12, 1.12, 0.09, 16), woodMat);
+  tTop.position.y = 0.9;
+  tTop.castShadow = true;
+  const umbPole = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, 2.75, 8), woodMat);
+  umbPole.position.y = 2.05;
+  cafe.add(tBase, tPed, tTop, umbPole);
+
+  // 8 alternating Red & Yellow striped triangular canopy panels
+  const redUmb = new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.78, side: THREE.DoubleSide });
+  const yelUmb = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.78, side: THREE.DoubleSide });
+  for (let s = 0; s < 8; s++) {
+    const segGeo = new THREE.ConeGeometry(2.55, 0.95, 8, 1, true, (s / 8) * Math.PI * 2, Math.PI / 4);
+    const seg = new THREE.Mesh(segGeo, s % 2 === 0 ? redUmb : yelUmb);
+    seg.position.y = 3.05;
+    seg.castShadow = true;
+    cafe.add(seg);
+  }
+  [-1.58, 1.58].forEach((cx, ci) => {
+    const chair = new THREE.Group();
+    const seat = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.06, 0.52), woodMat);
+    seat.position.y = 0.48;
+    const back = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.5, 0.06), woodMat);
+    back.position.set(0, 0.76, -0.24);
+    [-0.22, 0.22].forEach((lx) => {
+      [-0.2, 0.2].forEach((lz) => {
+        const lg = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.48, 0.06), woodMat);
+        lg.position.set(lx, 0.24, lz);
+        chair.add(lg);
+      });
+    });
+    chair.add(seat, back);
+    chair.position.set(cx, 0, 0);
+    chair.rotation.y = ci === 0 ? Math.PI / 2 : -Math.PI / 2;
+    cafe.add(chair);
+  });
+  g.add(cafe);
+
+  // 9. Four Classic Park Benches facing the Fountain Plaza
+  [
+    { x: -7.4, z: -5.4, ry: Math.PI * 0.28 },
+    { x: 7.4, z: -5.4, ry: -Math.PI * 0.28 },
+    { x: -9.6, z: 6.4, ry: Math.PI * 0.68 },
+    { x: 9.6, z: 6.4, ry: -Math.PI * 0.68 },
+  ].forEach((bp) => {
+    const bench = createParkBenchDetailed();
+    bench.position.set(bp.x, groundY, bp.z);
+    bench.rotation.y = bp.ry;
+    g.add(bench);
+  });
+
+  // 10. Right Lawn: Blue & Red Playground Swing Set (Animated swinging plank seat!)
+  const swingGroup = new THREE.Group();
+  swingGroup.position.set(11.4, groundY, 0.2);
+  swingGroup.rotation.y = -0.35;
+  const bluePipe = new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.38, metalness: 0.48 });
+  const redPipe = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.42, metalness: 0.4 });
+  const chainMat = new THREE.MeshStandardMaterial({ color: 0xd4d4d8, roughness: 0.35, metalness: 0.8 });
+
+  const topBar = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 4.4, 10), redPipe);
+  topBar.rotation.z = Math.PI / 2;
+  topBar.position.y = 3.55;
+  topBar.castShadow = true;
+  swingGroup.add(topBar);
+
+  [-2.05, 2.05].forEach((ax) => {
+    [-1, 1].forEach((sz) => {
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.095, 3.88, 8), bluePipe);
+      leg.position.set(ax, 1.76, sz * 0.78);
+      leg.rotation.x = -sz * 0.38;
+      leg.castShadow = true;
+      swingGroup.add(leg);
+    });
+    const brace = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 1.55, 7), bluePipe);
+    brace.rotation.x = Math.PI / 2;
+    brace.position.set(ax, 1.65, 0);
+    swingGroup.add(brace);
+  });
+
+  const swingPivot = new THREE.Group();
+  swingPivot.position.set(0, 3.52, 0);
+  [-0.95, 0.95].forEach((cx) => {
+    const ch = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 2.65, 6), chainMat);
+    ch.position.set(cx, -1.32, 0);
+    swingPivot.add(ch);
+  });
+  const sSeat = new THREE.Mesh(new THREE.BoxGeometry(2.15, 0.11, 0.62), redPipe);
+  sSeat.position.y = -2.65;
+  sSeat.castShadow = true;
+  swingPivot.add(sSeat);
+  swingGroup.add(swingPivot);
+  g.add(swingGroup);
+
+  // 11. Cute Sitting Brown & White Puppy Dog on Right Lawn (Animated wagging tail & head!)
+  const puppy = createCuteParkPuppy();
+  puppy.group.position.set(7.8, groundY, -8.2);
+  puppy.group.rotation.y = Math.PI * 0.78;
+  g.add(puppy.group);
+
+  // 12. Far Right Edge: Bright Red Wheeled Park Dustbin ("USE ME")
+  const binGroup = new THREE.Group();
+  binGroup.position.set(14.4, groundY, -7.8);
+  binGroup.rotation.y = -0.3;
+  const binRed = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.48, metalness: 0.05 });
+  const binFrontTex = makeRedDustbinTexture();
+  const binBody = new THREE.Mesh(new THREE.BoxGeometry(0.95, 1.25, 0.85), [
+    binRed, binRed, binRed, binRed,
+    new THREE.MeshStandardMaterial({ map: binFrontTex, roughness: 0.48 }),
+    binRed,
+  ]);
+  binBody.position.y = 0.76;
+  binBody.castShadow = true;
+  const binLid = new THREE.Mesh(new THREE.BoxGeometry(1.06, 0.14, 0.96), binRed);
+  binLid.position.y = 1.44;
+  binLid.rotation.x = 0.04;
+  const wheelMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.85 });
+  [-0.5, 0.5].forEach((wx) => {
+    const wh = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.1, 10), wheelMat);
+    wh.rotation.z = Math.PI / 2;
+    wh.position.set(wx, 0.18, 0.28);
+    binGroup.add(wh);
+  });
+  binGroup.add(binBody, binLid);
+  g.add(binGroup);
+
+  // 13. Real 3D Individual-Leaf Clipped Hedges & Vibrant Multi-Petal Fluttering Flowers!
+  const hedgeGeo = getRealShrubLeafGeometry('hedge');
+  const fullGeo = getRealShrubLeafGeometry('full');
+  const leafMat = createRealShrubLeafMaterial(false);
+  const flowerGeo = getRealMultiPetalFlowerGeometry(7);
+  const flowerMat = createRealFlowerPetalMaterial(0.055);
+
+  const hedgeSpots: Array<{ x: number; z: number; sx: number; sy: number; sz: number }> = [];
+  // Straight walkway borders flanking brick curbs (-Z entrance!)
+  for (let z = -14.8; z <= -7.6; z += 1.05) {
+    hedgeSpots.push({ x: -3.72, z, sx: 1.45, sy: 1.25, sz: 1.45 });
+    hedgeSpots.push({ x: 3.72, z, sx: 1.45, sy: 1.25, sz: 1.45 });
+  }
+  // Complete clipped circular hedge collar wrapping the central blue fountain!
+  const ringCount = 20;
+  for (let i = 0; i < ringCount; i++) {
+    const a = (i / ringCount) * Math.PI * 2;
+    hedgeSpots.push({
+      x: Math.cos(a) * 3.55,
+      z: -0.4 + Math.sin(a) * 3.55,
+      sx: 1.38,
+      sy: 0.96,
+      sz: 1.38,
+    });
+  }
+
+  const hedgeInst = new THREE.InstancedMesh(hedgeGeo, leafMat, hedgeSpots.length);
+  const hDummy = new THREE.Object3D();
+  const hCol = new THREE.Color();
+  hedgeSpots.forEach((hs, i) => {
+    hDummy.position.set(hs.x, groundY, hs.z);
+    hDummy.rotation.set(0, i * 0.92, 0);
+    hDummy.scale.set(hs.sx, hs.sy, hs.sz);
+    hDummy.updateMatrix();
+    hedgeInst.setMatrixAt(i, hDummy.matrix);
+    hCol.setHSL(0.28 + (i % 3) * 0.015, 0.34, 0.8 + (i % 2) * 0.08);
+    hedgeInst.setColorAt(i, hCol);
+  });
+  hedgeInst.instanceMatrix.needsUpdate = true;
+  if (hedgeInst.instanceColor) hedgeInst.instanceColor.needsUpdate = true;
+  hedgeInst.computeBoundingSphere();
+  hedgeInst.receiveShadow = true;
+  g.add(hedgeInst);
+
+  // Lush corner & lawn flowering shrub clusters with independently fluttering petals!
+  const flowShrubSpots: Array<{ x: number; z: number; s: number }> = [
+    // Flanking entrance sign & corner lawns
+    { x: -7.8, z: -12.2, s: 1.2 }, { x: -10.2, z: -11.8, s: 1.25 }, { x: -14.2, z: -11.5, s: 1.35 },
+    { x: -14.8, z: -5.2, s: 1.3 }, { x: -14.2, z: 2.2, s: 1.2 }, { x: -13.5, z: 8.8, s: 1.35 },
+    { x: -7.4, z: 12.6, s: 1.2 }, { x: 7.4, z: 12.6, s: 1.2 },
+    { x: 13.8, z: 8.5, s: 1.35 }, { x: 14.5, z: 3.8, s: 1.25 },
+    { x: 11.2, z: -11.8, s: 1.25 }, { x: 7.8, z: -12.2, s: 1.15 }, { x: 14.6, z: -11.4, s: 1.3 },
+    // Soft flower borders flanking the back side of the fountain hedge & gazebo corners
+    { x: -5.6, z: 3.8, s: 1.05 }, { x: 5.6, z: 3.8, s: 1.05 },
+    { x: -5.8, z: -4.2, s: 1.0 }, { x: 5.8, z: -4.2, s: 1.0 },
+  ];
+  const fullInst = new THREE.InstancedMesh(fullGeo, leafMat, flowShrubSpots.length);
+  const fPerShrub = 11;
+  const fPerHedge = 2;
+  const totalFl = flowShrubSpots.length * fPerShrub + hedgeSpots.length * fPerHedge;
+  const bloomInst = new THREE.InstancedMesh(flowerGeo, flowerMat, totalFl);
+  const flPalette = [0xec4899, 0xf97316, 0xef4444, 0xfacc15, 0xa855f7, 0xffffff];
+  let bIdx = 0;
+
+  flowShrubSpots.forEach((fs, i) => {
+    hDummy.position.set(fs.x, groundY, fs.z);
+    hDummy.rotation.set(0, i * 1.4, 0);
+    hDummy.scale.set(fs.s * 1.2, fs.s * 1.02, fs.s * 1.18);
+    hDummy.updateMatrix();
+    fullInst.setMatrixAt(i, hDummy.matrix);
+    hCol.setHex(i % 2 === 0 ? 0xdff5ca : 0xecfadc);
+    fullInst.setColorAt(i, hCol);
+
+    for (let k = 0; k < fPerShrub; k++) {
+      const a = (k / fPerShrub) * Math.PI * 2 + i * 0.65;
+      const r = (0.24 + (k % 3) * 0.24) * fs.s;
+      hDummy.position.set(fs.x + Math.cos(a) * r, groundY + (0.48 + (1 - (k % 3) * 0.22) * 0.26) * fs.s, fs.z + Math.sin(a) * r);
+      hDummy.rotation.set(0.28 + (k % 2) * 0.26, a, ((k % 3) - 1) * 0.2);
+      hDummy.scale.setScalar((0.88 + (k % 3) * 0.24) * fs.s);
+      hDummy.updateMatrix();
+      bloomInst.setMatrixAt(bIdx, hDummy.matrix);
+      hCol.setHex(flPalette[(i + k * 2) % flPalette.length]);
+      bloomInst.setColorAt(bIdx, hCol);
+      bIdx++;
+    }
+  });
+  // Dot colorful fluttering blooms along the walkway hedges & fountain collar too!
+  hedgeSpots.forEach((hs, i) => {
+    for (let k = 0; k < fPerHedge; k++) {
+      const ox = (Math.cos(i * 2.1 + k * 3.1) * 0.28) * hs.sx;
+      const oz = (Math.sin(i * 2.7 + k * 2.3) * 0.28) * hs.sz;
+      hDummy.position.set(hs.x + ox, groundY + 0.56 * hs.sy, hs.z + oz);
+      hDummy.rotation.set(0.22, i + k * 1.9, (k === 0 ? 0.14 : -0.14));
+      hDummy.scale.setScalar(0.88 + ((i + k) % 3) * 0.18);
+      hDummy.updateMatrix();
+      bloomInst.setMatrixAt(bIdx, hDummy.matrix);
+      hCol.setHex(flPalette[(i + k * 3) % flPalette.length]);
+      bloomInst.setColorAt(bIdx, hCol);
+      bIdx++;
+    }
+  });
+  fullInst.instanceMatrix.needsUpdate = true;
+  if (fullInst.instanceColor) fullInst.instanceColor.needsUpdate = true;
+  bloomInst.instanceMatrix.needsUpdate = true;
+  if (bloomInst.instanceColor) bloomInst.instanceColor.needsUpdate = true;
+  fullInst.computeBoundingSphere();
+  bloomInst.computeBoundingSphere();
+  fullInst.castShadow = true;
+  fullInst.receiveShadow = true;
+  g.add(fullInst, bloomInst);
+
+  // 14. Shading Trees inside Park Perimeter (2 Coconut Palms flanking Gazebo + Mango, Neem, Peepal & Ashoka!)
+  const treeDefs: Array<{ kind: 'nariyal' | 'aam' | 'neem' | 'peepal' | 'ashoka'; x: number; z: number; sc: number }> = [
+    { kind: 'nariyal', x: -6.8, z: 12.2, sc: 0.92 },
+    { kind: 'nariyal', x: 6.8, z: 12.2, sc: 0.95 },
+    { kind: 'aam', x: -13.2, z: -8.6, sc: 1.05 },
+    { kind: 'peepal', x: 13.8, z: -3.2, sc: 0.96 },
+    { kind: 'neem', x: -14.2, z: 5.2, sc: 0.95 },
+    { kind: 'ashoka', x: -13.6, z: 11.4, sc: 0.88 },
+    { kind: 'ashoka', x: 13.6, z: 11.4, sc: 0.92 },
+  ];
+  treeDefs.forEach((td, i) => {
+    const tr = createFruitTree(td.kind, td.sc);
+    tr.position.set(td.x, groundY, td.z);
+    tr.rotation.y = i * 1.3;
+    g.add(tr);
+  });
+
+  // 2 mossy corner park boulders
+  const rockMat = new THREE.MeshStandardMaterial({ color: 0x78716c, map: paverPBR.map, normalMap: paverPBR.normalMap, roughness: 0.92 });
+  [{ x: 12.2, z: -10.8, r: 0.72 }, { x: -12.4, z: -12.2, r: 0.65 }].forEach((rk, ri) => {
+    const bld = new THREE.Mesh(new THREE.DodecahedronGeometry(rk.r, 1), rockMat);
+    bld.position.set(rk.x, groundY + rk.r * 0.38, rk.z);
+    bld.scale.set(1.3, 0.68, 0.95);
+    bld.rotation.y = ri * 1.2;
+    bld.castShadow = true;
+    bld.receiveShadow = true;
+    g.add(bld);
+  });
+
+  return { group: g, fountain: fountainHandle, swingPivot, dogTail: puppy.tail, dogHead: puppy.head };
 }
 
 function createBenchMesh(): THREE.Group {
@@ -842,6 +1564,8 @@ export function populateCityWorldDetails(
     pedestrians: [],
     ambientNpcs: [],
     fountains: [],
+    swingPivots: [],
+    dogTails: [],
     cullGroups: [],
     signalClock: 0,
     animClock: 0,
@@ -893,10 +1617,15 @@ export function populateCityWorldDetails(
   scene.add(chowkFountain.group);
   activity.fountains.push(chowkFountain.handle);
 
-  // C. Small Neighborhood Park + Fountain + Devotees Area (Clean clearance from houses & roads)
-  const park1 = createSmallCityPark(14, 11);
-  addCulled(park1.group, -34, 49.5, 185);
-  if (park1.fountain) activity.fountains.push(park1.fountain);
+  // C. Grand Hero City Park (Chappal Chaos 3D Central Park at (-34, 35)!) + Secondary SE-NE Park
+  const heroPark = createHeroCityPark(36, 32, isLit);
+  addCulled(heroPark.group, -34, 35, 220);
+  activity.fountains.push(heroPark.fountain);
+  activity.swingPivots.push({ pivot: heroPark.swingPivot, phase: 0.35 });
+  activity.dogTails.push({ tail: heroPark.dogTail, head: heroPark.dogHead, phase: 0.8 });
+  // Core structural obstacle colliders inside Hero Park (fountain basin + gazebo plinth)
+  registerObstacle(-34, 35 - 0.4, 3.1, 3.6);
+  registerObstacle(-34, 35 + 10.2, 4.1, 6.0);
 
   const park2 = createSmallCityPark(14, 11);
   addCulled(park2.group, 34, -49.5, 185);
@@ -1200,35 +1929,60 @@ export function populateCityWorldDetails(
     scene.add(pShaft, pArm);
   }
 
-  // Instanced Sidewalk Planter Shrubs & Pots
+  // Instanced Sidewalk Terracotta Planters with Real 3D Individual-Leaf Shrubs & Fluttering-Petal Flowers!
   if (shrubSpots.length > 0) {
     const potInst = new THREE.InstancedMesh(
-      new THREE.CylinderGeometry(0.55, 0.42, 0.48, 8),
-      new THREE.MeshStandardMaterial({ color: 0xb45309, roughness: 0.9 }),
+      new THREE.CylinderGeometry(0.56, 0.44, 0.48, 10),
+      new THREE.MeshStandardMaterial({ color: 0xb45309, roughness: 0.9, metalness: 0.0 }),
       shrubSpots.length
     );
-    const shInst = new THREE.InstancedMesh(
-      new THREE.DodecahedronGeometry(0.62, 0),
-      new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 }),
-      shrubSpots.length
-    );
+    const shGeo = getRealShrubLeafGeometry('full');
+    const shMat = createRealShrubLeafMaterial(false);
+    const shInst = new THREE.InstancedMesh(shGeo, shMat, shrubSpots.length);
+
+    const bloomsPerPot = 7;
+    const bloomMat = createRealFlowerPetalMaterial(0.048);
+    const bloomInst = new THREE.InstancedMesh(getRealMultiPetalFlowerGeometry(7), bloomMat, shrubSpots.length * bloomsPerPot);
+    const bloomPalette = [0xec4899, 0xf97316, 0xef4444, 0xfacc15, 0xa855f7, 0xffffff];
+
+    let fIdx = 0;
     shrubSpots.forEach((sh, i) => {
       dummy.position.set(sh.x, 0.24, sh.z);
       dummy.rotation.set(0, i * 0.7, 0);
       dummy.scale.set(sh.sc, 1, sh.sc);
       dummy.updateMatrix();
       potInst.setMatrixAt(i, dummy.matrix);
-      dummy.position.set(sh.x, 0.76, sh.z);
-      dummy.scale.set(sh.sc * 1.1, sh.sc * 0.95, sh.sc * 1.1);
+
+      dummy.position.set(sh.x, 0.38, sh.z);
+      dummy.rotation.set(0, i * 0.9, 0);
+      dummy.scale.set(sh.sc * 1.05, sh.sc * 0.92, sh.sc * 1.05);
       dummy.updateMatrix();
       shInst.setMatrixAt(i, dummy.matrix);
-      cTmp.setHSL(0.29 + (i % 4) * 0.02, 0.56, 0.28 + (i % 3) * 0.05);
+      cTmp.setHSL(0.28 + (i % 3) * 0.02, 0.34, 0.8 + (i % 2) * 0.1);
       shInst.setColorAt(i, cTmp);
+
+      const hex = bloomPalette[i % bloomPalette.length];
+      for (let b = 0; b < bloomsPerPot; b++) {
+        const ba = (b / bloomsPerPot) * Math.PI * 2 + i * 0.5;
+        const br = (0.18 + (b % 2) * 0.16) * sh.sc;
+        dummy.position.set(sh.x + Math.cos(ba) * br, 0.72 + (b % 2) * 0.18 * sh.sc, sh.z + Math.sin(ba) * br);
+        dummy.rotation.set(0.32, ba, ((b % 3) - 1) * 0.18);
+        dummy.scale.setScalar(sh.sc * 0.9);
+        dummy.updateMatrix();
+        bloomInst.setMatrixAt(fIdx, dummy.matrix);
+        cTmp.setHex(b === 0 ? 0xfacc15 : hex);
+        bloomInst.setColorAt(fIdx, cTmp);
+        fIdx++;
+      }
     });
     potInst.instanceMatrix.needsUpdate = true;
     shInst.instanceMatrix.needsUpdate = true;
+    bloomInst.instanceMatrix.needsUpdate = true;
     if (shInst.instanceColor) shInst.instanceColor.needsUpdate = true;
-    scene.add(potInst, shInst);
+    if (bloomInst.instanceColor) bloomInst.instanceColor.needsUpdate = true;
+    shInst.computeBoundingSphere();
+    bloomInst.computeBoundingSphere();
+    scene.add(potInst, shInst, bloomInst);
   }
 
   // I. Ambient Chatting NPC Pairs around Parks, Tea Stalls & Market Areas
@@ -1239,7 +1993,7 @@ export function populateCityWorldDetails(
     { x: -27, z: -15.2 },
     { x: 26, z: 15.2 },
     { x: -26, z: 15.2 },
-    { x: -34, z: 50 },
+    { x: -38.5, z: 32 },
     { x: 34, z: -42 },
     { x: 56, z: -50 },
     { x: -56, z: 50 },
@@ -1343,6 +2097,19 @@ export function updateCityWorldActivity(
     for (let j = 0; j < f.jets.length; j++) {
       f.jets[j].scale.set(1, pulse + (j % 2) * 0.12, 1);
     }
+  }
+
+  // Animated playground swing gentle back-and-forth arc
+  for (let i = 0; i < act.swingPivots.length; i++) {
+    const sw = act.swingPivots[i];
+    sw.pivot.rotation.x = Math.sin(t * 1.9 + sw.phase) * 0.34;
+  }
+
+  // Cute sitting park puppy wagging tail & gentle head tilt
+  for (let i = 0; i < act.dogTails.length; i++) {
+    const dg = act.dogTails[i];
+    dg.tail.rotation.y = Math.sin(t * 7.8 + dg.phase) * 0.58;
+    dg.head.rotation.z = Math.sin(t * 1.6 + dg.phase) * 0.12;
   }
 
   // Subtle ambient chatting/vendor/waiting body motion
